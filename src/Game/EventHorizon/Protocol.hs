@@ -406,6 +406,7 @@ materialToJSON m =
         .= fmap
           (\(c, i) -> Aeson.object ["color" .= colorToJSON c, "intensity" .= i])
           (matEmissive m)
+    , "texture" .= matTexture m
     , "roughness" .= matRoughness m
     , "metalness" .= matMetalness m
     , "opacity" .= matOpacity m
@@ -436,6 +437,8 @@ meshToJSON m = case m of
     Aeson.object ["type" .= ("torus" :: Text), "radius" .= r, "tube" .= tube]
   PlaneMesh w h ->
     Aeson.object ["type" .= ("plane" :: Text), "width" .= w, "height" .= h]
+  ModelMesh path ->
+    Aeson.object ["type" .= ("model" :: Text), "url" .= path]
   ColorMesh c inner ->
     Aeson.object
       [ "type" .= ("color" :: Text)
@@ -706,6 +709,12 @@ soundToJSON s = case s of
     Aeson.object
       [ "type" .= ("noise" :: Text)
       , "duration" .= dur
+      , "volume" .= vol
+      ]
+  SoundFile path vol ->
+    Aeson.object
+      [ "type" .= ("file" :: Text)
+      , "url" .= path
       , "volume" .= vol
       ]
 

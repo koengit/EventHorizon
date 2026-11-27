@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import RAPIER from '@dimforge/rapier3d-compat';
 
 const FIXED_DT = 1 / 60;
@@ -39,10 +40,58 @@ window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
-// Shared GPU geometry & material caches (prevents duplicate GPU allocations
-// when scenes contain hundreds/thousands of repeated primitives).
+// Shared GPU geometry, material, texture, glTF, and audio caches.
 const geometryCache = new Map();
 const materialCache = new Map();
+const textureCache = new Map();
+const gltfCache = new Map(); // resolvedUrl -> Promise<THREE.Object3D>
+const audioBufferCache = new Map(); // resolvedUrl -> Promise<AudioBuffer>
+const textureLoader = new THREE.TextureLoader();
+const gltfLoader = new GLTFLoader();
+
+function resolveAssetUrl(rawUrl) {
+  if (!rawUrl) return '';
+  if (
+    rawUrl.startsWith('http://') ||
+    rawUrl.startsWith('https://') ||
+    rawUrl.startsWith('data:') ||
+    rawUrl.startsWith('/')
+  ) {
+    return rawUrl;
+  }
+  return `/assets/${rawUrl.replace(/^\/+/, '')}`;
+}
+
+function getCachedTexture(rawUrl) {
+  const url = resolveAssetUrl(rawUrl);
+  if (!textureCache.has(url)) {
+    const tex = textureLoader.load(url, undefined, undefined, (err) => {
+      console.error('EventHorizon failed to load texture:', url, err);
+    });
+    tex.colorSpace = THREE.SRGBColorSpace;
+    textureCache.set(url, tex);
+  }
+  return textureCache.get(url);
+}
+
+function loadCachedGltfScene(rawUrl) {
+  const url = resolveAssetUrl(rawUrl);
+  if (!gltfCache.has(url)) {
+    const p = new Promise((resolve, reject) => {
+      gltfLoader.load(
+        url,
+        (gltf) => resolve(gltf.scene),
+        undefined,
+        (err) => {
+          console.error('EventHorizon failed to load model:', url, err);
+          reject(err);
+        }
+      );
+    });
+    gltfCache.set(url, p);
+  }
+  return gltfCache.get(url);
+}
 
 function getCachedGeometry(spec) {
   let key;
@@ -115,8 +164,9 @@ function getCachedGeometry(spec) {
 }
 
 function getCachedMaterial(style) {
-  const col = style.color || [0.8, 0.8, 0.82];
+  const col = style.color || (style.texture ? [1.0, 1.0, 1.0] : [0.8, 0.8, 0.82]);
   const em = style.emissive;
+  const texUrl = style.texture ? resolveAssetUrl(style.texture) : '';
   const key = [
     col[0].toFixed(3),
     col[1].toFixed(3),
@@ -124,6 +174,7 @@ function getCachedMaterial(style) {
     em
       ? `${em.color[0].toFixed(3)},${em.color[1].toFixed(3)},${em.color[2].toFixed(3)},${em.intensity.toFixed(2)}`
       : 'none',
+    texUrl,
     style.roughness.toFixed(2),
     style.metalness.toFixed(2),
     style.opacity.toFixed(2),
@@ -137,6 +188,9 @@ function getCachedMaterial(style) {
       metalness: style.metalness,
       wireframe: style.wireframe,
     };
+    if (style.texture) {
+      params.map = getCachedTexture(style.texture);
+    }
     if (style.opacity < 0.999) {
       params.transparent = true;
       params.opacity = style.opacity;
@@ -153,6 +207,7 @@ function getCachedMaterial(style) {
 const DEFAULT_STYLE = {
   color: null,
   emissive: null,
+  texture: null,
   roughness: 0.62,
   metalness: 0.08,
   opacity: 1.0,
@@ -181,6 +236,7 @@ function buildMesh(spec, style = DEFAULT_STYLE) {
       return buildMesh(spec.child, {
         color: m.color || style.color,
         emissive: m.emissive || style.emissive,
+        texture: m.texture || style.texture,
         roughness: m.roughness,
         metalness: m.metalness,
         opacity: m.opacity,
@@ -188,6 +244,25 @@ function buildMesh(spec, style = DEFAULT_STYLE) {
         castShadow: m.castShadow,
         receiveShadow: m.receiveShadow,
       });
+    }
+    case 'model': {
+      const holder = new THREE.Group();
+      loadCachedGltfScene(spec.url)
+        .then((sceneRoot) => {
+          const clone = sceneRoot.clone(true);
+          clone.traverse((child) => {
+            if (child.isMesh) {
+              child.castShadow = style.castShadow;
+              child.receiveShadow = style.receiveShadow;
+            }
+            if (holder.userData.bodyId !== undefined) {
+              child.userData.bodyId = holder.userData.bodyId;
+            }
+          });
+          holder.add(clone);
+        })
+        .catch(() => {});
+      return holder;
     }
     case 'translate': {
       const g = new THREE.Group();
@@ -283,6 +358,32 @@ function playSound(snd) {
     filter.connect(gain);
     src.start(now);
     src.stop(now + dur + 0.01);
+  } else if (snd.type === 'file' && snd.url) {
+    const url = resolveAssetUrl(snd.url);
+    if (!audioBufferCache.has(url)) {
+      const p = fetch(url)
+        .then((r) => {
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
+          return r.arrayBuffer();
+        })
+        .then((buf) => ctx.decodeAudioData(buf))
+        .catch((err) => {
+          console.error('EventHorizon failed to load audio:', url, err);
+          audioBufferCache.delete(url);
+          return null;
+        });
+      audioBufferCache.set(url, p);
+    }
+    audioBufferCache.get(url).then((audioBuf) => {
+      if (!audioBuf) return;
+      const src = ctx.createBufferSource();
+      const fileGain = ctx.createGain();
+      fileGain.gain.setValueAtTime(vol, ctx.currentTime);
+      src.buffer = audioBuf;
+      src.connect(fileGain);
+      fileGain.connect(ctx.destination);
+      src.start();
+    });
   }
 }
 

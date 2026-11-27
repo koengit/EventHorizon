@@ -12,8 +12,10 @@ module Game.EventHorizon.Scene
   , capsule
   , torus
   , plane
+  , model
   , colored
   , glow
+  , textured
   , withMaterial
   , translate
   , rotate
@@ -72,6 +74,7 @@ import Game.EventHorizon.Memo (memo2, memo3)
 data Material = Material
   { matColor :: !(Maybe Color)
   , matEmissive :: !(Maybe (Color, Double))
+  , matTexture :: !(Maybe FilePath)
   , matRoughness :: !Double
   , matMetalness :: !Double
   , matOpacity :: !Double
@@ -86,6 +89,7 @@ defaultMaterial =
   Material
     { matColor = Nothing
     , matEmissive = Nothing
+    , matTexture = Nothing
     , matRoughness = 0.62
     , matMetalness = 0.08
     , matOpacity = 1.0
@@ -105,6 +109,8 @@ data Mesh
   | CapsuleMesh !Double !Double
   | TorusMesh !Double !Double
   | PlaneMesh !Double !Double
+  | -- | External 3D model loaded via glTF / GLB (@.glb@ / @.gltf@ path or URL).
+    ModelMesh !FilePath
   | ColorMesh !Color !Mesh
   | EmissiveMesh !Color !Double !Mesh
   | MaterialMesh !Material !Mesh
@@ -159,11 +165,19 @@ torus = TorusMesh
 plane :: Double -> Double -> Mesh
 plane = PlaneMesh
 
+-- | Load an external 3D model (@.glb@ or @.gltf@) relative to 'cfgAssetsDir' or from a URL.
+model :: FilePath -> Mesh
+model = ModelMesh
+
 colored :: Color -> Mesh -> Mesh
 colored = ColorMesh
 
 glow :: Color -> Double -> Mesh -> Mesh
 glow = EmissiveMesh
+
+-- | Apply an external texture image (@.png@, @.jpg@, @.webp@) relative to 'cfgAssetsDir' or from a URL.
+textured :: FilePath -> Mesh -> Mesh
+textured path = MaterialMesh (defaultMaterial {matTexture = Just path})
 
 withMaterial :: Material -> Mesh -> Mesh
 withMaterial = MaterialMesh

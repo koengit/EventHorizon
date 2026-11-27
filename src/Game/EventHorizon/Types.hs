@@ -18,6 +18,7 @@ module Game.EventHorizon.Types
   , tone
   , sweep
   , noise
+  , soundFile
   , Command (..)
 
     -- * Collision Pair Matching Helpers
@@ -112,6 +113,11 @@ data Sound
       { sndDuration :: !Double
       , sndVolume :: !Double
       }
+  | -- | External audio file (@.wav@, @.mp3@, @.ogg@) relative to 'cfgAssetsDir' or from a URL.
+    SoundFile
+      { sndPath :: !FilePath
+      , sndVolume :: !Double
+      }
   deriving (Eq, Show)
 
 -- | Constant-pitch tone.
@@ -125,6 +131,10 @@ sweep = SoundTone
 -- | Filtered white noise burst (great for explosions, impacts).
 noise :: Double -> Double -> Sound
 noise = SoundNoise
+
+-- | Play an external audio asset (@.wav@, @.mp3@, @.ogg@) at the given volume (0..1).
+soundFile :: FilePath -> Double -> Sound
+soundFile = SoundFile
 
 -- | One-shot imperative commands executed once by the physics/audio runtime
 -- after an event is processed (used with 'Game.EventHorizon.playWith').

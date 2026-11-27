@@ -49,7 +49,7 @@ import qualified Data.Text as T
 import Data.Word (Word64)
 import GHC.Clock (getMonotonicTimeNSec)
 import Game.EventHorizon.Diff
-import Game.EventHorizon.Engine (Config (..))
+import Game.EventHorizon.Engine (Config (..), serveStaticHttp)
 import Game.EventHorizon.Math
 import Game.EventHorizon.Memo (advanceMemoGen)
 import Game.EventHorizon.Multi
@@ -527,22 +527,6 @@ loadStaticFile relPath = do
       dataPath <- getDataFileName relPath
       LBS.readFile dataPath
 
-httpHandler :: LBS.ByteString -> LBS.ByteString -> Wai.Application
-httpHandler indexHtml bundleJs req respond =
-  case Wai.pathInfo req of
-    [] ->
-      respond $
-        Wai.responseLBS status200 [(hContentType, "text/html; charset=utf-8")] indexHtml
-    ["index.html"] ->
-      respond $
-        Wai.responseLBS status200 [(hContentType, "text/html; charset=utf-8")] indexHtml
-    ["bundle.js"] ->
-      respond $
-        Wai.responseLBS status200 [(hContentType, "application/javascript; charset=utf-8")] bundleJs
-    _ ->
-      respond $
-        Wai.responseLBS status404 [(hContentType, "text/plain")] "Not Found"
-
 encodeConfigMsg :: Text -> LBS.ByteString
 encodeConfigMsg mode =
   Aeson.encode (Aeson.object ["type" .= ("config" :: Text), "mode" .= mode])
@@ -737,7 +721,7 @@ playLocalMulti cfg game = do
           WaiWS.websocketsOr
             WS.defaultConnectionOptions
             (localWsHandler cfg game stateVar)
-            (httpHandler indexHtml bundleJs)
+            (serveStaticHttp (cfgAssetsDir cfg) indexHtml bundleJs)
     Warp.run port app `finally` killThread tickerTid
 
 localTickerLoop
@@ -1199,7 +1183,7 @@ connectMulti host port cfg game = do
             WaiWS.websocketsOr
               WS.defaultConnectionOptions
               (predictBrowserHandler game stateVar)
-              (httpHandler indexHtml bundleJs)
+              (serveStaticHttp (cfgAssetsDir cfg) indexHtml bundleJs)
       Warp.run localPort app
         `finally` (killThread tickTid >> killThread recvTid)
 

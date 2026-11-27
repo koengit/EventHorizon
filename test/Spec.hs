@@ -8,7 +8,9 @@ import Control.Monad (foldM, unless)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy.Char8 as LBS
 import qualified Data.IntMap.Strict as IM
+import Data.List (isInfixOf)
 import qualified Data.Map.Strict as Map
+import Data.Void (Void)
 import qualified SkyAce
 import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
 import Game.EventHorizon
@@ -982,6 +984,24 @@ testYoursCraft = do
   assertBool
     "Pressing V toggles YoursCraft to FollowCamera"
     (case sceneCamera (YoursCraft.renderVoxelMemo v3rd) of FollowCamera {} -> True; _ -> False)
+
+  -- External asset constructors (glTF model, textured material, audio file, cfgAssetsDir)
+  let assetScene :: Scene Int Void
+      assetScene =
+        defaultScene
+          { sceneTree =
+              bodies
+                [ staticBody 1 (at vZero) NoCollider (model "spaceship.glb")
+                , staticBody 2 (at (Vec3 2 0 0)) NoCollider (textured "brick.png" (cube 1.0))
+                ]
+          }
+      (assetPatch, _) = diffScene Nothing assetScene
+      (assetJson, _) = encodePatch assetPatch [PlaySound (soundFile "boom.wav" 0.7)] emptyWireState
+      assetStr = show assetJson
+  assertBool "defaultConfig leaves cfgAssetsDir as Nothing" (cfgAssetsDir (defaultConfig "Test") == Nothing)
+  assertBool "ModelMesh encodes glTF URL in patch JSON" ("spaceship.glb" `isInfixOf` assetStr)
+  assertBool "textured encodes texture URL in patch JSON" ("brick.png" `isInfixOf` assetStr)
+  assertBool "SoundFile encodes audio URL in patch JSON" ("boom.wav" `isInfixOf` assetStr)
 
 main :: IO ()
 main = do

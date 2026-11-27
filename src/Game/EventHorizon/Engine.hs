@@ -5,10 +5,13 @@ module Game.EventHorizon.Engine
   , defaultConfig
   , play
   , playWith
+  , serveStaticHttp
   ) where
 
 import Control.Exception (SomeException, catch)
+import qualified Data.ByteString as BS
 import qualified Data.ByteString.Lazy as LBS
+import Data.Char (toLower)
 import Data.List (foldl')
 import Data.Text (Text)
 import qualified Data.Text as T
@@ -17,13 +20,14 @@ import Game.EventHorizon.Memo (advanceMemoGen)
 import Game.EventHorizon.Protocol
 import Game.EventHorizon.Scene (Scene)
 import Game.EventHorizon.Types (Command, Event, Snapshot)
-import Network.HTTP.Types (hContentType, status200, status404)
+import Network.HTTP.Types (hContentType, status200, status400, status404)
 import qualified Network.Wai as Wai
 import qualified Network.Wai.Handler.Warp as Warp
 import qualified Network.Wai.Handler.WebSockets as WaiWS
 import qualified Network.WebSockets as WS
 import Paths_event_horizon (getDataFileName)
 import System.Directory (doesFileExist)
+import System.FilePath (joinPath, takeExtension, (</>))
 import System.IO (hFlush, stdout)
 
 -- | Runtime configuration for 'play' and 'playWith'.
@@ -31,6 +35,9 @@ data Config = Config
   { cfgTitle :: !Text
   , cfgPort :: !Int
   , cfgDebug :: !Bool
+  , -- | Optional local directory served under @/assets/@ for external 3D models
+    -- (@.glb@/@.gltf@), textures (@.png@/@.jpg@/@.webp@), and audio (@.wav@/@.mp3@/@.ogg@).
+    cfgAssetsDir :: !(Maybe FilePath)
   }
   deriving (Eq, Show)
 
@@ -40,6 +47,7 @@ defaultConfig title =
     { cfgTitle = title
     , cfgPort = 3000
     , cfgDebug = False
+    , cfgAssetsDir = Nothing
     }
 
 -- | Run a pure event-driven 3D game.
@@ -77,7 +85,7 @@ playWith cfg initialWorld toScene onEvent = do
         WaiWS.websocketsOr
           WS.defaultConnectionOptions
           (wsHandler cfg initialWorld toScene onEvent)
-          (httpHandler indexHtml bundleJs)
+          (serveStaticHttp (cfgAssetsDir cfg) indexHtml bundleJs)
   Warp.run port app
 
 loadStaticFile :: FilePath -> IO LBS.ByteString
@@ -89,8 +97,10 @@ loadStaticFile relPath = do
       dataPath <- getDataFileName relPath
       LBS.readFile dataPath
 
-httpHandler :: LBS.ByteString -> LBS.ByteString -> Wai.Application
-httpHandler indexHtml bundleJs req respond =
+-- | Serve the bundled HTML/JS runtime plus optional user assets from @/assets/@.
+-- Path segments are strictly validated to prevent directory traversal.
+serveStaticHttp :: Maybe FilePath -> LBS.ByteString -> LBS.ByteString -> Wai.Application
+serveStaticHttp mAssetsDir indexHtml bundleJs req respond =
   case Wai.pathInfo req of
     [] ->
       respond $
@@ -101,9 +111,45 @@ httpHandler indexHtml bundleJs req respond =
     ["bundle.js"] ->
       respond $
         Wai.responseLBS status200 [(hContentType, "application/javascript; charset=utf-8")] bundleJs
+    ("assets" : segs)
+      | Just dir <- mAssetsDir ->
+          if null segs || not (all isSafeSegment segs)
+            then respond $ Wai.responseLBS status400 [(hContentType, "text/plain")] "Invalid asset path"
+            else do
+              let fullPath = dir </> joinPath (map T.unpack segs)
+              exists <- doesFileExist fullPath
+              if exists
+                then do
+                  bytes <- LBS.readFile fullPath
+                  respond $ Wai.responseLBS status200 [(hContentType, mimeFor fullPath)] bytes
+                else
+                  respond $ Wai.responseLBS status404 [(hContentType, "text/plain")] "Asset Not Found"
     _ ->
       respond $
         Wai.responseLBS status404 [(hContentType, "text/plain")] "Not Found"
+  where
+    isSafeSegment :: Text -> Bool
+    isSafeSegment seg =
+      not (T.null seg)
+        && seg /= "."
+        && seg /= ".."
+        && not (T.any (\c -> c == '/' || c == '\\' || c == '\0') seg)
+
+    mimeFor :: FilePath -> BS.ByteString
+    mimeFor p = case map toLower (takeExtension p) of
+      ".glb" -> "model/gltf-binary"
+      ".gltf" -> "model/gltf+json"
+      ".bin" -> "application/octet-stream"
+      ".png" -> "image/png"
+      ".jpg" -> "image/jpeg"
+      ".jpeg" -> "image/jpeg"
+      ".webp" -> "image/webp"
+      ".svg" -> "image/svg+xml"
+      ".wav" -> "audio/wav"
+      ".mp3" -> "audio/mpeg"
+      ".ogg" -> "audio/ogg"
+      ".json" -> "application/json"
+      _ -> "application/octet-stream"
 
 wsHandler
   :: (Ord bid, Ord tid, Show bid, Show tid)

@@ -365,6 +365,10 @@ hashSound s =
           let h1 = fnvMixInt64 fnvOffsetBasis 99
               h2 = fnvMixInt64 h1 (quantizeMm dur)
            in fnvMixInt64 h2 (quantizeMm vol)
+        SoundFile path vol ->
+          let h1 = fnvMixInt64 fnvOffsetBasis 177
+              h2 = foldl' (\acc c -> fnvMixInt64 acc (fromIntegral (fromEnum c))) h1 path
+           in fnvMixInt64 h2 (quantizeMm vol)
    in fromIntegral raw
 
 -- | Filter out audio commands that were already played at @tick@ during an

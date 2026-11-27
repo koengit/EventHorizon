@@ -4,6 +4,8 @@
 
 **Write 3D action, puzzle, demolition, voxel, and networked multiplayer games in pure Haskell—without frame loops, mutable scene graphs, manual diffing, or networking code.**
 
+![Sky Ace — 3D Flight & Dogfight in EventHorizon](docs/sky-ace.png)
+
 ---
 
 ## Quick Start: Play the Example Games
@@ -99,6 +101,7 @@ Along the way you get idiomatic 3D math and scene combinators:
 - **`Vec3`**: `Num` (`+`, `-`, `negate`) plus vector operators (`^+^`, `^-^`, `*^`, `^*`, `^/`, `<.>`, `><`)
 - **`Quat` & `Mesh`**: `Semigroup` / `Monoid` (`<>`, `mempty`), plus `(#>)` to rotate a vector by a quaternion
 - **Typed collision matching**: `matchPair`, `matchPred`, `matchEq`, and `only` so unordered collisions pattern-match exhaustively without string prefixes
+- **External assets (optional)**: Import glTF/GLB 3D models (`model "ship.glb"`), textures (`textured "brick.png" (cube 1)`), and audio files (`soundFile "boom.wav" 0.8`) by setting `cfgAssetsDir = Just "assets"` on `Config` (or passing full URLs)
 
 #### Multi-Player: Three Pure Functions
 
