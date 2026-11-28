@@ -1,16 +1,17 @@
 {-# LANGUAGE OverloadedStrings #-}
 
--- | Step 7: Multiplayer (2-Player Dogfight With Zero Networking Code)
+-- | Step 8: Multiplayer (2-Player Dogfight With Zero Networking Code)
 --
--- Upgrades Step 6 from 'playWith' to 'Game Pilot BodyTag TimerTag GameState':
+-- Upgrades Step 7 from 'playWith' to 'Game Pilot BodyTag TimerTag GameState':
 -- * Introduces @data Pilot = Pilot1 | Pilot2@ (player ID @pid@) and moves
 --   per-pilot state into @gsPilots :: Map Pilot PilotState@.
 -- * Splits 'render' into shared 'renderWorld' ('WorldScene') and per-pilot
 --   'renderView' ('PlayerView': camera + HUD).
+-- * Gives Pilot 1 @plane_blue.glb@ and Pilot 2 @plane_red.glb@ via 'cfgAssetsDir'.
 -- * Adds PvP takedowns (+250 score) and 3-second 'Teleport' respawn timers.
 -- * Runs identically across local browser tabs ('playLocalMulti') or over the
 --   network with client-side prediction & rollback ('serveMulti' / 'connectMulti').
-module Step07_Multiplayer (runLocal) where
+module Step08_Multiplayer (runLocal) where
 
 import Data.Bits ((.|.))
 import Data.IntMap.Strict (IntMap)
@@ -430,7 +431,7 @@ noShadowGlow col intensity =
 
 groundBody :: Body BodyTag
 groundBody =
-  (staticBody Ground (at (Vec3 0 (-1) 0)) (BoxCollider (Vec3 600 2 600)) (colored (Color 0.24 0.52 0.24) (box (Vec3 600 2 600))))
+  (staticBody Ground (at (Vec3 0 (-1) 0)) (BoxCollider (Vec3 600 2 600)) (textured "grass_terrain.png" (box (Vec3 600 2 600))))
     { bodyFilter = CollisionFilter grpWorld 0xFFFF
     }
 
@@ -438,14 +439,7 @@ treeBody :: TreeSpec -> Body BodyTag
 treeBody t =
   let h = treeHeight t
       r = treeRadius t
-      trunkH = h * 0.42
-      canopyH = h * 0.70
-      mesh =
-        group
-          [ colored brown $ translate (Vec3 0 (-h * 0.5 + trunkH * 0.5) 0) $ cylinder (r * 0.22) (r * 0.30) trunkH
-          , colored forestGreen $ translate (Vec3 0 (h * 0.06) 0) $ cone r (canopyH * 0.72)
-          , colored (Color 0.12 0.42 0.18) $ translate (Vec3 0 (h * 0.28) 0) $ cone (r * 0.72) (canopyH * 0.55)
-          ]
+      mesh = scale (Vec3 (r / 2.6) (h / 14.0) (r / 2.6)) (model "pine_tree.glb")
    in (staticBody (Tree (treeNum t)) (at (Vec3 (treeX t) (h * 0.5) (treeZ t))) (CylinderCollider (r * 0.58) h) mesh)
         { bodyFilter = CollisionFilter grpWorld 0xFFFF
         }
@@ -465,19 +459,12 @@ playerBody p ps =
 
 targetBody :: TargetInfo -> Body BodyTag
 targetBody tgt =
-  let mesh =
-        group
-          [ colored red $ sphere 1.15
-          , colored darkGray $ box (Vec3 4.0 0.16 0.85)
-          , colored orange $ translate (Vec3 0 0.45 0.85) $ box (Vec3 0.14 0.75 0.55)
-          , glow yellow 1.4 $ colored yellow $ translate (Vec3 0 0 (-1.15)) $ sphere 0.38
-          ]
-   in (dynamicBody (Target (targetWave tgt) (targetIdx tgt)) (targetSpawnPose tgt) (SphereCollider 2.1) mesh)
-        { bodyGravity = 0.0
-        , bodyMass = 2.0
-        , bodyFilter = CollisionFilter grpTarget (grpPilot1 .|. grpPilot2 .|. grpBullet1 .|. grpBullet2 .|. grpWorld)
-        , bodyDrive = FlightDrive (targetSpeed tgt) (targetPitch tgt) (targetYaw tgt) 0.0 True
-        }
+  (dynamicBody (Target (targetWave tgt) (targetIdx tgt)) (targetSpawnPose tgt) (SphereCollider 2.1) (model "enemy_drone.glb"))
+    { bodyGravity = 0.0
+    , bodyMass = 2.0
+    , bodyFilter = CollisionFilter grpTarget (grpPilot1 .|. grpPilot2 .|. grpBullet1 .|. grpBullet2 .|. grpWorld)
+    , bodyDrive = FlightDrive (targetSpeed tgt) (targetPitch tgt) (targetYaw tgt) 0.0 True
+    }
 
 bulletBody :: BulletInfo -> Body BodyTag
 bulletBody b =
@@ -510,24 +497,14 @@ computeDrive keys =
    in FlightDrive speed pitch yaw 0.0 True
 
 airplaneMeshFor :: Pilot -> Mesh
-airplaneMeshFor p =
-  let (fuselageCol, accentCol) = case p of
-        Pilot1 -> (Color 0.20 0.52 0.88, red)
-        Pilot2 -> (Color 0.82 0.14 0.18, gold)
-   in group
-        [ colored fuselageCol $ box (Vec3 0.72 0.55 2.9)
-        , colored gold $ translate (Vec3 0 0 (-1.75)) $ rotate (Vec3 (-pi / 2) 0 0) $ cone 0.36 0.75
-        , glow cyan 0.35 $ colored cyan $ translate (Vec3 0 0.35 (-0.25)) $ sphere 0.34
-        , colored white $ translate (Vec3 0 (-0.02) 0.1) $ box (Vec3 4.4 0.12 0.95)
-        , colored accentCol $ translate (Vec3 (-2.1) 0 0.1) $ box (Vec3 0.35 0.16 0.98)
-        , colored accentCol $ translate (Vec3 2.1 0 0.1) $ box (Vec3 0.35 0.16 0.98)
-        , colored white $ translate (Vec3 0 0.08 1.25) $ box (Vec3 1.7 0.10 0.45)
-        , colored accentCol $ translate (Vec3 0 0.52 1.2) $ box (Vec3 0.12 0.82 0.58)
-        , glow orange 1.5 $ colored orange $ translate (Vec3 0 0 1.52) $ sphere 0.24
-        ]
+airplaneMeshFor Pilot1 = model "plane_blue.glb"
+airplaneMeshFor Pilot2 = model "plane_red.glb"
 
 runLocal :: Int -> IO ()
 runLocal port =
   playLocalMulti
-    (defaultConfig "Sky Ace Tutorial — Step 7: 2-Player Dogfight") {cfgPort = port}
+    (defaultConfig "Sky Ace Tutorial — Step 8: 2-Player Dogfight")
+      { cfgPort = port
+      , cfgAssetsDir = Just "examples/sky-ace/assets"
+      }
     multiGame

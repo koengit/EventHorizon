@@ -1,6 +1,6 @@
 # Building **Sky Ace** Step-by-Step in EventHorizon
 
-This tutorial builds a complete 3D flight and 2-player dogfighting game from scratch in **7 small, runnable steps**. Each step introduces **one** core EventHorizon concept—from a 55-line plane flying with zero Haskell state, all the way to $O(\Delta \log N)$ memoized scene trees, procedural Web Audio, and 2-player multiplayer with zero networking code.
+This tutorial builds a complete 3D flight and 2-player dogfighting game from scratch in **8 small, runnable steps**. Each step introduces **one** core EventHorizon concept—from a 55-line plane flying with zero Haskell state, all the way to $O(\Delta \log N)$ memoized scene trees, procedural Web Audio, imported glTF 3D models & textures, and 2-player multiplayer with zero networking code.
 
 ### How to Follow Along
 
@@ -184,15 +184,40 @@ We also add a `HemisphereLight` for natural sky/ground ambient bounce and a cust
 
 ---
 
-## Step 7: 2-Player Multiplayer (With Zero Networking Code)
+## Step 7: Importing External 3D Assets (glTF Models & Textures)
 
-**File**: [`Step07_Multiplayer.hs`](Step07_Multiplayer.hs) · **Run**: `cabal run sky-ace-tutorial -- 7`
+**File**: [`Step07_ExternalAssets.hs`](Step07_ExternalAssets.hs) · **Run**: `cabal run sky-ace-tutorial -- 7`
+
+Primitives (`box`, `cone`, `sphere`) are great for prototyping, and when you're ready for sculpted 3D artwork (from Blender or any glTF 2.0 pipeline), EventHorizon lets you swap them in without touching a single line of physics or gameplay logic!
+
+1. **Point `Config` at your local asset folder**:
+   ```haskell
+   (defaultConfig "Sky Ace Tutorial — Step 7: External 3D Assets")
+     { cfgPort      = port
+     , cfgAssetsDir = Just "examples/sky-ace/assets"
+     }
+   ```
+   EventHorizon safely serves files from that directory under `/assets/...` (full `http://`/`https://` URLs also work directly).
+2. **Swap primitive meshes for `model` (`.glb`/`.gltf`) and `textured` (`.png`/`.jpg`/`.webp`)**:
+   ```haskell
+   airplaneMesh = model "plane_blue.glb"
+   groundMesh   = textured "grass_terrain.png" (box (Vec3 600 2 600))
+   treeMesh r h = scale (Vec3 (r / 2.6) (h / 14.0) (r / 2.6)) (model "pine_tree.glb")
+   targetMesh   = model "enemy_drone.glb"
+   ```
+   Notice that `model` composes cleanly with `scale`, `rotate`, `translate`, and `group`, and Three.js automatically caches and clones each loaded `.glb` across all 40+ trees and enemy drones so each asset downloads only once! *(You can also play external `.wav`/`.mp3`/`.ogg` audio clips with `PlaySound (soundFile "boom.wav" 0.8)`.)*
+
+---
+
+## Step 8: 2-Player Multiplayer (With Zero Networking Code)
+
+**File**: [`Step08_Multiplayer.hs`](Step08_Multiplayer.hs) · **Run**: `cabal run sky-ace-tutorial -- 8`
 
 *(Requires Node.js for the headless Rapier3D physics sidecar. Open **http://localhost:3000/?player=1** and **http://localhost:3000/?player=2** in two browser tabs!)*
 
-Compare `Step06_CommandsAndAudio.hs` with `Step07_Multiplayer.hs`: **not a single line of sockets, serialization, prediction, or rollback code enters your game logic.**
+Compare `Step07_ExternalAssets.hs` with `Step08_Multiplayer.hs`: **not a single line of sockets, serialization, prediction, or rollback code enters your game logic.**
 
-Only four small game-level changes turn Sky Ace into a 2-player dogfight:
+Only four small game-level changes turn Sky Ace into a 2-player dogfight (giving Pilot 1 `plane_blue.glb` and Pilot 2 `plane_red.glb`):
 
 1. **Add a player ID type (`pid`)**: `data Pilot = Pilot1 | Pilot2 deriving (Eq, Ord, Show, Enum, Bounded)`.
 2. **Store per-pilot state in a `Map`**: Replace single `gsStatus`/`gsScore`/`gsHeldKeys` with `gsPilots :: Map Pilot PilotState`.

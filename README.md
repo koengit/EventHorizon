@@ -44,10 +44,10 @@ npm --prefix ./frontend install
 cabal run sky-ace -- --local-multi
 ```
 
-Want to build **Sky Ace** from scratch? Follow the **[7-Step Sky Ace Tutorial](tutorial/sky-ace/TUTORIAL.md)** and run any stage directly:
+Want to build **Sky Ace** from scratch? Follow the **[8-Step Sky Ace Tutorial](tutorial/sky-ace/TUTORIAL.md)** and run any stage directly:
 
 ```bash
-cabal run sky-ace-tutorial -- 1   # Steps 1..7 on http://localhost:3000
+cabal run sky-ace-tutorial -- 1   # Steps 1..8 on http://localhost:3000
 ```
 
 ---
@@ -276,7 +276,7 @@ frontend/src/
   engine.js                       Three.js + Rapier3D browser runtime, Web Audio & visual error smoothing
   headless-physics.mjs            Headless Node Rapier3D WASM sidecar for deterministic server/client ticks
 examples/{sky-ace,chamber-shift,bastion-break,yours-craft}/  Four complete example games
-tutorial/sky-ace/                 7-step incremental Sky Ace tutorial & walkthrough
+tutorial/sky-ace/                 8-step incremental Sky Ace tutorial & walkthrough
 bench/DiffBench.hs                Large-scene incremental diff benchmark
 test/Spec.hs                      Unit, diff, memo, gameplay, and rollback tests
 ```

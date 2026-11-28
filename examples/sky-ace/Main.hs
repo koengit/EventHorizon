@@ -83,13 +83,19 @@ main = do
       case mode of
         ModeSingle port ->
           playWith
-            (defaultConfig "Sky Ace — 3D Flight & Dogfight") {cfgPort = port}
+            (defaultConfig "Sky Ace — 3D Flight & Dogfight")
+              { cfgPort = port
+              , cfgAssetsDir = Just "examples/sky-ace/assets"
+              }
             initialGame
             renderGame
             stepGame
         ModeLocalMulti port ->
           playLocalMulti
-            (defaultConfig "Sky Ace — 2P Local Dogfight") {cfgPort = port}
+            (defaultConfig "Sky Ace — 2P Local Dogfight")
+              { cfgPort = port
+              , cfgAssetsDir = Just "examples/sky-ace/assets"
+              }
             skyAceMultiGame
         ModeServer port ->
           serveMulti
@@ -99,5 +105,8 @@ main = do
           connectMulti
             host
             srvPort
-            (defaultConfig "Sky Ace — 2P Rollback Client") {cfgPort = localPort}
+            (defaultConfig "Sky Ace — 2P Rollback Client")
+              { cfgPort = localPort
+              , cfgAssetsDir = Just "examples/sky-ace/assets"
+              }
             skyAceMultiGame

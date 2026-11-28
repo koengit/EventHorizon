@@ -146,7 +146,8 @@ executable sky-ace-tutorial
         Step04_ShootingAndTimers
         Step05_TargetsAndMemo
         Step06_CommandsAndAudio
-        Step07_Multiplayer
+        Step07_ExternalAssets
+        Step08_Multiplayer
     build-depends:
         base >= 4.18 && < 5,
         containers >= 0.6,

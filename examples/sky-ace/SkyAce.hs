@@ -550,7 +550,7 @@ groundBody =
       Ground
       (at (Vec3 0 (-1) 0))
       (BoxCollider (Vec3 600 2 600))
-      (colored (Color 0.24 0.52 0.24) (box (Vec3 600 2 600)))
+      (textured "grass_terrain.png" (box (Vec3 600 2 600)))
   )
     { bodyFilter = CollisionFilter grpWorld 0xFFFF
     }
@@ -603,59 +603,14 @@ computePlayerDrive keys =
         }
 
 airplaneMeshFor :: Pilot -> Mesh
-airplaneMeshFor p =
-  let (fuselageCol, accentCol) = case p of
-        Pilot1 -> (Color 0.20 0.52 0.88, red)
-        Pilot2 -> (Color 0.82 0.14 0.18, gold)
-   in group
-        [ colored fuselageCol $ box (Vec3 0.72 0.55 2.9)
-        , colored gold $
-            translate (Vec3 0 0 (-1.75)) $
-              rotate (Vec3 (-pi / 2) 0 0) $
-                cone 0.36 0.75
-        , glow cyan 0.35 $
-            colored cyan $
-              translate (Vec3 0 0.35 (-0.25)) $
-                sphere 0.34
-        , colored white $
-            translate (Vec3 0 (-0.02) 0.1) $
-              box (Vec3 4.4 0.12 0.95)
-        , colored accentCol $
-            translate (Vec3 (-2.1) 0 0.1) $
-              box (Vec3 0.35 0.16 0.98)
-        , colored accentCol $
-            translate (Vec3 2.1 0 0.1) $
-              box (Vec3 0.35 0.16 0.98)
-        , colored white $
-            translate (Vec3 0 0.08 1.25) $
-              box (Vec3 1.7 0.10 0.45)
-        , colored accentCol $
-            translate (Vec3 0 0.52 1.2) $
-              box (Vec3 0.12 0.82 0.58)
-        , glow orange 1.5 $
-            colored orange $
-              translate (Vec3 0 0 1.52) $
-                sphere 0.24
-        ]
+airplaneMeshFor Pilot1 = model "plane_blue.glb"
+airplaneMeshFor Pilot2 = model "plane_red.glb"
 
 treeBody :: TreeSpec -> Body FlyBody
 treeBody t =
   let h = treeHeight t
       r = treeRadius t
-      trunkH = h * 0.42
-      canopyH = h * 0.70
-      mesh =
-        group
-          [ colored brown $
-              translate (Vec3 0 (-h * 0.5 + trunkH * 0.5) 0) $
-                cylinder (r * 0.22) (r * 0.30) trunkH
-          , colored forestGreen $
-              translate (Vec3 0 (h * 0.06) 0) $
-                cone r (canopyH * 0.72)
-          , colored (Color 0.12 0.42 0.18) $
-              translate (Vec3 0 (h * 0.28) 0) $
-                cone (r * 0.72) (canopyH * 0.55)
-          ]
+      mesh = scale (Vec3 (r / 2.6) (h / 14.0) (r / 2.6)) (model "pine_tree.glb")
    in ( staticBody
           (Tree (treeNum t))
           (at (Vec3 (treeX t) (h * 0.5) (treeZ t)))
@@ -667,24 +622,12 @@ treeBody t =
 
 targetBody :: TargetInfo -> Body FlyBody
 targetBody tgt =
-  let mesh =
-        group
-          [ colored red $ sphere 1.15
-          , colored darkGray $ box (Vec3 4.0 0.16 0.85)
-          , colored orange $
-              translate (Vec3 0 0.45 0.85) $
-                box (Vec3 0.14 0.75 0.55)
-          , glow yellow 1.4 $
-              colored yellow $
-                translate (Vec3 0 0 (-1.15)) $
-                  sphere 0.38
-          ]
-      base =
+  let base =
         dynamicBody
           (Target (targetWave tgt) (targetIdx tgt))
           (targetSpawnPose tgt)
           (SphereCollider 2.1)
-          mesh
+          (model "enemy_drone.glb")
    in base
         { bodyGravity = 0.0
         , bodyMass = 2.0
