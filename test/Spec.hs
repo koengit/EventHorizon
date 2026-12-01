@@ -23,6 +23,7 @@ import qualified BastionBreak
 import qualified ChamberShift
 import qualified YoursCraft
 import System.Exit (exitFailure)
+import qualified Test.QuickCheck as QC
 
 samePtr :: a -> a -> Bool
 samePtr a b = isTrue# (reallyUnsafePtrEquality# a b)
@@ -1065,6 +1066,358 @@ testYoursCraft = do
         assertBool "HoverChanged resolves typed BodyId" (HoverChanged (Just "crate-1") `elem` evs)
         assertBool "MouseMove resolves typed PointerState" (MouseMove expectedPtr `elem` evs)
 
+--------------------------------------------------------------------------------
+-- QuickCheck Soundness Properties (Diffing, Memoization, Rollback & Hashing)
+--------------------------------------------------------------------------------
+
+qcBodyFromSpec :: Int -> (Int, Int, Int, Int, Int) -> Body Int
+qcBodyFromSpec bid (kindTag, meshTag, posQ, driveTag, gravQ) =
+  let p = at (Vec3 (fromIntegral posQ) (fromIntegral (bid `mod` 5)) 0)
+      m = case meshTag `mod` 3 of
+        0 -> colored blue (cube 1.0)
+        1 -> colored red (sphere 0.6)
+        _ -> colored gold (box (Vec3 1 2 1))
+      col = case kindTag `mod` 4 of
+        0 -> BoxCollider (Vec3 1 1 1)
+        1 -> SphereCollider 0.6
+        2 -> BoxCollider (Vec3 1 1 1)
+        _ -> SphereCollider 0.5
+      drv = case driveTag `mod` 4 of
+        0 -> NoDrive
+        1 -> WalkDrive (Vec3 3 0 (-2))
+        2 -> CameraWalkDrive 5.0 0.0
+        _ -> FlightDrive 20.0 0.2 0.5 0.0 True
+      base = case kindTag `mod` 4 of
+        0 -> staticBody bid p col m
+        1 -> dynamicBody bid p col m
+        2 -> kinematicBody bid (2.0 + fromIntegral (abs driveTag `mod` 5)) p col m
+        _ -> sensorBody bid p col m
+   in base
+        { bodyDrive = drv
+        , bodyGravity = fromIntegral (gravQ `mod` 3)
+        , bodyDamping = (0.1 * fromIntegral (abs gravQ `mod` 4), 0.2)
+        }
+
+qcBodyNode :: Int -> (Int, Int, Int, Int, Int) -> SceneTree Int
+qcBodyNode bid spec = bodyNode (qcBodyFromSpec bid spec)
+
+applyBodyUpdateRef :: BodyUpdate Int -> Body Int -> Body Int
+applyBodyUpdateRef u old =
+  old
+    { bodyMesh = maybe (bodyMesh old) id (buMesh u)
+    , bodyPose = maybe (bodyPose old) id (buPose u)
+    , bodyDrive = maybe (bodyDrive old) id (buDrive u)
+    , bodyKind = case (bodyKind old, buKinematicSpeed u) of
+        (Kinematic _, Just spd) -> Kinematic spd
+        (k, _) -> k
+    , bodyGravity = maybe (bodyGravity old) id (buGravity u)
+    , bodyDamping = maybe (bodyDamping old) id (buDamping u)
+    }
+
+applyTreeDiffRef :: ([Int], [Body Int], [BodyUpdate Int]) -> Map.Map Int (Body Int) -> Map.Map Int (Body Int)
+applyTreeDiffRef (rems, adds, upds) m0 =
+  let m1 = foldl (flip Map.delete) m0 rems
+      m2 = foldl (\m b -> Map.insert (bodyId b) b m) m1 adds
+   in foldl (\m u -> Map.adjust (applyBodyUpdateRef u) (buId u) m) m2 upds
+
+sameKindCat :: BodyKind -> BodyKind -> Bool
+sameKindCat Static Static = True
+sameKindCat Dynamic Dynamic = True
+sameKindCat (Kinematic _) (Kinematic _) = True
+sameKindCat Sensor Sensor = True
+sameKindCat _ _ = False
+
+needsStructuralRespawn :: Body Int -> Body Int -> Bool
+needsStructuralRespawn old new =
+  not (sameKindCat (bodyKind old) (bodyKind new))
+    || bodyCollider old /= bodyCollider new
+    || bodyMass old /= bodyMass new
+    || bodyFriction old /= bodyFriction new
+    || bodyRestitution old /= bodyRestitution new
+    || bodyLockRot old /= bodyLockRot new
+    || bodyCCD old /= bodyCCD new
+    || bodyFilter old /= bodyFilter new
+    || bodyEvents old /= bodyEvents new
+
+isNonEmptyUpdate :: BodyUpdate Int -> Bool
+isNonEmptyUpdate u =
+  buMesh u /= Nothing
+    || buPose u /= Nothing
+    || buDrive u /= Nothing
+    || buKinematicSpeed u /= Nothing
+    || buGravity u /= Nothing
+    || buDamping u /= Nothing
+
+genBodyMap :: QC.Gen (Map.Map Int (Int, Int, Int, Int, Int))
+genBodyMap = do
+  n <- QC.choose (0, 30)
+  entries <- QC.vectorOf n $ do
+    k <- QC.choose (0, 40)
+    spec <- (,,,,) <$> QC.choose (0, 3) <*> QC.choose (0, 2) <*> QC.choose (-5, 5) <*> QC.choose (0, 3) <*> QC.choose (0, 2)
+    pure (k, spec)
+  pure (Map.fromList entries)
+
+-- | Property 1: diffTree patch soundness, rotation-invariance (zero spurious
+-- respawns), disjointness, and minimality across arbitrary persistent Maps.
+prop_diffTreeSound :: QC.Property
+prop_diffTreeSound =
+  QC.forAll ((,) <$> genBodyMap <*> genBodyMap) $ \(mOldSpec, mNewSpec) ->
+    let oldTree = mapTree qcBodyNode mOldSpec
+        newTree = mapTree qcBodyNode mNewSpec
+        oldMap = Map.mapWithKey qcBodyFromSpec mOldSpec
+        newMap = Map.mapWithKey qcBodyFromSpec mNewSpec
+        diffRes@(rems, adds, upds) = diffTree oldTree newTree
+        reconstructed = applyTreeDiffRef diffRes oldMap
+        validAdd b = case Map.lookup (bodyId b) oldMap of
+          Nothing -> True
+          Just oldB -> needsStructuralRespawn oldB b
+        updIds = map buId upds
+        disjointRemUpd = all (`notElem` rems) updIds
+     in reconstructed == newMap
+          && all validAdd adds
+          && all isNonEmptyUpdate upds
+          && disjointRemUpd
+
+-- | Property 2: diffScene soundness (including epoch resets and field deltas).
+prop_diffSceneSound :: QC.Property
+prop_diffSceneSound =
+  QC.forAll genPair $ \((ep1, g1, m1), (ep2, g2, m2)) ->
+    let s1 =
+          defaultScene
+            { sceneEpoch = ep1
+            , sceneGravity = Vec3 0 (fromIntegral g1) 0
+            , sceneTree = mapTree qcBodyNode m1
+            , sceneTimers = [Once (1 :: Int) 1.0 | even ep1]
+            }
+        s2 =
+          defaultScene
+            { sceneEpoch = ep2
+            , sceneGravity = Vec3 0 (fromIntegral g2) 0
+            , sceneTree = mapTree qcBodyNode m2
+            , sceneTimers = [Once (1 :: Int) 1.0 | even ep2]
+            }
+        (patch, _) = diffScene (Just (DiffState s1)) s2
+        expectedBodies = Map.mapWithKey qcBodyFromSpec m2
+     in case patch of
+          PatchReset sc ->
+            ep1 /= ep2 && sc == s2
+          PatchDelta d ->
+            let oldBodies = Map.mapWithKey qcBodyFromSpec m1
+                appliedBodies = applyTreeDiffRef (sdRemoved d, sdAdded d, sdUpdated d) oldBodies
+                appliedGrav = maybe (sceneGravity s1) id (sdGravity d)
+                appliedTimers = maybe (sceneTimers s1) id (sdTimers d)
+             in ep1 == ep2
+                  && appliedBodies == expectedBodies
+                  && appliedGrav == sceneGravity s2
+                  && appliedTimers == sceneTimers s2
+  where
+    genPair = do
+      ep1 <- QC.choose (0, 2)
+      ep2 <- QC.frequency [(3, pure ep1), (1, QC.choose (0, 2))]
+      g1 <- QC.choose (-30 :: Int, -5)
+      g2 <- QC.choose (-30 :: Int, -5)
+      m1 <- genBodyMap
+      m2 <- genBodyMap
+      pure ((ep1, g1, m1), (ep2, g2, m2))
+
+-- | Property 3: Observational equivalence of 2-generation + weak StableName
+-- memoized 'mapTree' and 'intMapTree' across sequences of random mutations.
+prop_memoMapTreeEquiv :: QC.Property
+prop_memoMapTreeEquiv =
+  QC.forAll genOps $ \(m0, ops) ->
+    let im0 = IM.fromList (Map.toList m0)
+        stepAll (m, im) (isDel, k, spec) =
+          if isDel
+            then (Map.delete k m, IM.delete k im)
+            else (Map.insert k spec m, IM.insert k spec im)
+        states = scanl stepAll (m0, im0) ops
+        checkState (m, im) =
+          let ref = Map.mapWithKey qcBodyFromSpec m
+              fromMapTree = Map.fromList [(bodyId b, b) | b <- treeBodies (mapTree qcBodyNode m)]
+              fromIntMapTree = Map.fromList [(bodyId b, b) | b <- treeBodies (intMapTree qcBodyNode im)]
+           in fromMapTree == ref && fromIntMapTree == ref
+     in all checkState states
+  where
+    genOps = do
+      m0 <- genBodyMap
+      nOps <- QC.choose (1, 15)
+      ops <- QC.vectorOf nOps $ do
+        isDel <- QC.arbitrary
+        k <- QC.choose (0, 40)
+        spec <- (,,,,) <$> QC.choose (0, 3) <*> QC.choose (0, 2) <*> QC.choose (-5, 5) <*> QC.choose (0, 3) <*> QC.choose (0, 2)
+        pure (isDel, k, spec)
+      pure (m0, ops)
+
+-- | Property 4: Rollback convergence & audio deduplication across arbitrary
+-- 2-player Sky Ace input schedules and arbitrary network latencies L in [0..10].
+prop_rollbackConverges :: QC.Property
+prop_rollbackConverges =
+  QC.forAll genScenario $ \(delayTicks, schedList) ->
+    let totalT = 28 :: Tick
+        schedMap = Map.fromListWith (<>) schedList
+        inputsAt t = Map.findWithDefault [] t schedMap
+
+        initSnap =
+          Snapshot
+            0.0
+            ( Map.fromList
+                [ (SkyAce.Player, BodyState (Vec3 0 18 52) mempty (Vec3 0 0 (-25)) vZero)
+                , (SkyAce.Player2, BodyState (Vec3 16 18 52) mempty (Vec3 0 0 (-25)) vZero)
+                ]
+            )
+            Nothing
+        initW = gameInit SkyAce.skyAceMultiGame
+        initTm = reconcileTickTimers (wsTimers (gameWorld SkyAce.skyAceMultiGame initW)) emptyTickTimers
+
+        pureStepTick inps (w0, s0, tm0) =
+          let (fired, tm1) = stepTickTimers tm0
+              evs = map (uncurry PlayerInput) inps <> map WorldTimerFired fired
+              stepOne (!wAcc, !cAcc) ev =
+                let (!wNext, cs) = gameStep SkyAce.skyAceMultiGame ev s0 wAcc
+                 in (wNext, cAcc <> cs)
+              (!w1, cmds) = foldl stepOne (w0, []) evs
+              dt = 1.0 / fromIntegral ticksPerSecond
+              ws1 = gameWorld SkyAce.skyAceMultiGame w1
+              stepBody acc b =
+                let prev = Map.findWithDefault (BodyState (posePos (bodyPose b)) (poseRot (bodyPose b)) (bodyInitialVel b) vZero) (bodyId b) (snapBodies s0)
+                    vel' = case bodyDrive b of
+                      FlightDrive spd _ _ _ _ -> spd *^ forwardOf (bsRot prev)
+                      _ -> bsVel prev
+                    pos' = bsPos prev + dt *^ vel'
+                 in Map.insert (bodyId b) (prev {bsPos = pos', bsVel = vel'}) acc
+              bodies' = foldl stepBody Map.empty (treeBodies (wsTree ws1))
+              s1 = Snapshot (snapTime s0 + dt) bodies' Nothing
+              tm2 = reconcileTickTimers (wsTimers ws1) tm1
+           in (w1, s1, tm2, cmds)
+
+        -- Authoritative server run
+        (srvW, srvSnap, srvTm) =
+          foldl (\st t -> let (w', s', tm', _) = pureStepTick (inputsAt t) st in (w', s', tm')) (initW, initSnap, initTm) [0 .. totalT - 1]
+
+        -- Reconcile helper for predicting client
+        reconcileOne (w, s, tm, rb, p1ShootPlays) srvTick =
+          case confirmServerTick srvTick (inputsAt srvTick) Nothing rb of
+            ReconcileOk rb' -> (w, s, tm, rb', p1ShootPlays)
+            ReconcileRollback _ frame replaySched rbRew ->
+              let repStep (wA, sA, tmA, rbA, playsA) (rt, rtInps) =
+                    let rb1 = recordHistory rt wA sA tmA rtInps rbA
+                        (w', s', tm', cmds) = pureStepTick rtInps (wA, sA, tmA)
+                        (deduped, rb2) = dedupSounds rt cmds rb1
+                        newPlays = if any isPlaySound deduped then Map.insertWith (+) rt (1 :: Int) playsA else playsA
+                     in (w', s', tm', rb2, newPlays)
+               in foldl repStep (hfWorld frame, hfSnapshot frame, hfTimers frame, rbRew, p1ShootPlays) replaySched
+
+        isPlaySound (WorldCmd (PlaySound _)) = True
+        isPlaySound (PlayerCmd _ (PlaySound _)) = True
+        isPlaySound _ = False
+
+        -- Predicting client step-by-step with delayed confirmations (confirm after predicting tick t)
+        clientLoop (w, s, tm, rb, plays) t =
+          let localInps = [(p, i) | (p, i) <- inputsAt t, p == SkyAce.Pilot1]
+              rb1 = foldl (\r (p, i) -> recordLocalInput t p i r) rb localInps
+              rb2 = recordHistory t w s tm localInps rb1
+              (w1, s1, tm1, cmds) = pureStepTick localInps (w, s, tm)
+              (deduped, rb3) = dedupSounds t cmds rb2
+              plays1 = if any isPlaySound deduped then Map.insertWith (+) t (1 :: Int) plays else plays
+           in if t >= fromIntegral delayTicks
+                then reconcileOne (w1, s1, tm1, rb3, plays1) (t - fromIntegral delayTicks)
+                else (w1, s1, tm1, rb3, plays1)
+
+        afterPredict =
+          foldl clientLoop (initW, initSnap, initTm, initRollback initW initSnap, Map.empty) [0 .. totalT - 1]
+        remTicks =
+          if delayTicks == 0
+            then []
+            else [totalT - fromIntegral delayTicks .. totalT - 1]
+        (cliW, cliSnap, cliTm, _, playCounts) =
+          foldl reconcileOne afterPredict remTicks
+
+        -- Any tick where ONLY Pilot1 fired must never play duplicate laser sound across rollbacks
+        p1OnlyShotTicks =
+          [ t
+          | t <- [0 .. totalT - 1]
+          , let inps = inputsAt t
+          , (SkyAce.Pilot1, InKeyDown KeySpace) `elem` inps
+          , not (any (\(p, i) -> p == SkyAce.Pilot2 && i == InKeyDown KeySpace) inps)
+          ]
+        noDuplicateP1Laser = all (\t -> Map.findWithDefault 0 t playCounts <= 1) p1OnlyShotTicks
+     in cliW == srvW
+          && hashSnapshot cliSnap == hashSnapshot srvSnap
+          && cliTm == srvTm
+          && noDuplicateP1Laser
+  where
+    genScenario = do
+      delay <- QC.choose (0 :: Int, 10)
+      nEvs <- QC.choose (2, 16)
+      evs <- QC.vectorOf nEvs $ do
+        t <- QC.choose (0 :: Tick, 26)
+        p <- QC.elements [SkyAce.Pilot1, SkyAce.Pilot2]
+        inp <-
+          QC.elements
+            [ InKeyDown (KeyChar 'a')
+            , InKeyUp (KeyChar 'a')
+            , InKeyDown (KeyChar 'd')
+            , InKeyUp (KeyChar 'd')
+            , InKeyDown KeyShift
+            , InKeyUp KeyShift
+            , InKeyDown KeySpace
+            ]
+        pure (t, [(p, inp)])
+      pure (delay, evs)
+
+-- | Property 5: hashSnapshot is invariant to quaternion sign flips (q == -q),
+-- sub-millimeter quantization noise, and snapTime differences.
+prop_hashSnapshotInvariance :: QC.Property
+prop_hashSnapshotInvariance =
+  QC.forAll genSnapPair $ \(sA, sB) ->
+    hashSnapshot sA == hashSnapshot sB
+  where
+    genSnapPair = do
+      n <- QC.choose (1, 15)
+      entries <- QC.vectorOf n $ do
+        bid <- QC.choose (1 :: Int, 100)
+        px <- QC.choose (-500 :: Int, 500)
+        py <- QC.choose (-500 :: Int, 500)
+        pz <- QC.choose (-500 :: Int, 500)
+        qx <- QC.choose (-1000 :: Int, 1000)
+        qy <- QC.choose (-1000 :: Int, 1000)
+        qz <- QC.choose (-1000 :: Int, 1000)
+        qw <- QC.choose (1 :: Int, 1000)
+        flipSign <- QC.arbitrary
+        -- Sub-mm offset well inside the same 1 mm bucket
+        eps <- QC.choose (-0.0002 :: Double, 0.0002)
+        let basePos = Vec3 (fromIntegral px * 0.01) (fromIntegral py * 0.01) (fromIntegral pz * 0.01)
+            pertPos = Vec3 (fromIntegral px * 0.01 + eps) (fromIntegral py * 0.01 + eps) (fromIntegral pz * 0.01 + eps)
+            qA = Quat (fromIntegral qx * 0.001) (fromIntegral qy * 0.001) (fromIntegral qz * 0.001) (fromIntegral qw * 0.001)
+            Quat x y z w = qA
+            qB = if flipSign then Quat (-x) (-y) (-z) (-w) else qA
+            bsA = BodyState basePos qA vZero vZero
+            bsB = BodyState pertPos qB vZero vZero
+        pure ((bid, bsA), (bid, bsB))
+      t1 <- QC.choose (0.0 :: Double, 100.0)
+      t2 <- QC.choose (0.0 :: Double, 100.0)
+      pure (Snapshot t1 (Map.fromList (map fst entries)) Nothing, Snapshot t2 (Map.fromList (map snd entries)) Nothing)
+
+runQC :: String -> QC.Property -> IO ()
+runQC label prop = do
+  res <- QC.quickCheckWithResult QC.stdArgs {QC.maxSuccess = 200, QC.chatty = False} prop
+  case res of
+    QC.Success {QC.numTests = n} ->
+      putStrLn ("  [QuickCheck PASS] " <> label <> " (" <> show n <> " tests)")
+    other -> do
+      putStrLn ("  [QuickCheck FAIL] " <> label <> ": " <> QC.output other)
+      exitFailure
+
+testQuickCheckProperties :: IO ()
+testQuickCheckProperties = do
+  putStrLn "Running QuickCheck soundness properties..."
+  clearMemo
+  runQC "diffTree soundness, rotation-invariance & minimality" prop_diffTreeSound
+  runQC "diffScene patch & epoch-reset soundness" prop_diffSceneSound
+  runQC "memo mapTree/intMapTree observational equivalence" prop_memoMapTreeEquiv
+  runQC "multiplayer rollback convergence & audio dedup" prop_rollbackConverges
+  runQC "hashSnapshot q/-q & sub-mm quantization invariance" prop_hashSnapshotInvariance
+
 main :: IO ()
 main = do
   testMathOperators
@@ -1076,4 +1429,5 @@ main = do
   testChamberShift
   testBastionBreak
   testYoursCraft
+  testQuickCheckProperties
   putStrLn "ALL TESTS PASSED!"
