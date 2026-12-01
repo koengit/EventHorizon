@@ -400,6 +400,19 @@ let fpYaw = 0;
 let fpPitch = 0;
 let pointerLocked = false;
 let hiddenTargetId = null;
+let pointerConfig = { hoverEvents: false, mouseMove: { type: 'off' } };
+let pointerCrosshairEl = null;
+let pointerKnown = false;
+let pointerClientX = window.innerWidth * 0.5;
+let pointerClientY = window.innerHeight * 0.5;
+let pointerNdcX = 0;
+let pointerNdcY = 0;
+let pointerDirty = false;
+let pointerButtonsDown = 0;
+let lastHoveredBodyId = null;
+let lastMouseMoveSentMs = 0;
+let lastMouseMoveSentX = 0;
+let lastMouseMoveSentY = 0;
 let primaryDirLight = null;
 let primaryDirLightOffset = new THREE.Vector3(25, 45, 20);
 
@@ -451,6 +464,7 @@ function resetWorld(gravityArr) {
   fpYaw = 0;
   fpPitch = 0;
   hiddenTargetId = null;
+  lastHoveredBodyId = null;
 
   if (eventQueue) {
     eventQueue.free();
@@ -785,8 +799,18 @@ function applyLights(lightsSpec) {
   }
 }
 
+function updatePointerCrosshairPosition() {
+  if (!pointerCrosshairEl) return;
+  const isFpLocked = cameraSpec && cameraSpec.type === 'firstPerson' && pointerLocked;
+  const x = isFpLocked ? window.innerWidth * 0.5 : pointerClientX;
+  const y = isFpLocked ? window.innerHeight * 0.5 : pointerClientY;
+  pointerCrosshairEl.style.transform = `translate3d(${x}px, ${y}px, 0)`;
+}
+
 function applyHud(hudSpec) {
   hudRoot.innerHTML = '';
+  pointerCrosshairEl = null;
+  canvas.style.cursor = '';
   const groups = new Map();
 
   function getGroup(anchor) {
@@ -809,6 +833,13 @@ function applyHud(hudSpec) {
       const ch = document.createElement('div');
       ch.className = 'hud-crosshair';
       hudRoot.appendChild(ch);
+    } else if (item.type === 'pointerCrosshair') {
+      const pch = document.createElement('div');
+      pch.className = 'hud-pointer-crosshair';
+      hudRoot.appendChild(pch);
+      pointerCrosshairEl = pch;
+      canvas.style.cursor = 'none';
+      updatePointerCrosshairPosition();
     } else if (item.type === 'banner') {
       const b = document.createElement('div');
       b.className = 'hud-banner';
@@ -1272,18 +1303,22 @@ function captureSnapshotDelta() {
   return delta;
 }
 
-function sendEvents(events) {
+function sendEvents(events, precomputedPointer = undefined) {
   if (!ws || ws.readyState !== WebSocket.OPEN || events.length === 0) return;
   haskellEventCount += events.length;
   updateStatusBadge();
-  ws.send(
-    JSON.stringify({
-      epoch: currentEpoch,
-      time: simTime,
-      events,
-      snapshotDelta: captureSnapshotDelta(),
-    })
-  );
+  const pointer =
+    precomputedPointer !== undefined ? precomputedPointer : capturePointerState();
+  const payload = {
+    epoch: currentEpoch,
+    time: simTime,
+    events,
+    snapshotDelta: captureSnapshotDelta(),
+  };
+  if (pointer) {
+    payload.pointer = pointer;
+  }
+  ws.send(JSON.stringify(payload));
 }
 
 const tmpVecA = new THREE.Vector3();
@@ -1628,6 +1663,7 @@ window.addEventListener('keyup', (e) => {
 });
 
 window.addEventListener('blur', () => {
+  pointerButtonsDown = 0;
   if (heldKeys.size === 0) return;
   const releases = [];
   for (const code of heldKeys) {
@@ -1640,35 +1676,14 @@ window.addEventListener('blur', () => {
 const raycaster = new THREE.Raycaster();
 const ndcPointer = new THREE.Vector2();
 
-document.addEventListener('pointerlockchange', () => {
-  pointerLocked = document.pointerLockElement === canvas;
-  updateStatusBadge();
-});
-
-document.addEventListener('mousemove', (e) => {
-  if (!cameraSpec || cameraSpec.type !== 'firstPerson' || !pointerLocked) return;
-  const sens = typeof cameraSpec.sensitivity === 'number' ? cameraSpec.sensitivity : 0.0022;
-  const minP = typeof cameraSpec.minPitch === 'number' ? cameraSpec.minPitch : -1.45;
-  const maxP = typeof cameraSpec.maxPitch === 'number' ? cameraSpec.maxPitch : 1.45;
-  fpYaw -= e.movementX * sens;
-  fpPitch = THREE.MathUtils.clamp(fpPitch - e.movementY * sens, minP, maxP);
-});
-
-canvas.addEventListener('pointerdown', (e) => {
-  ensureAudio();
-  const isFirstPerson = cameraSpec && cameraSpec.type === 'firstPerson';
-  if (isFirstPerson && !pointerLocked) {
-    try {
-      canvas.requestPointerLock();
-    } catch (_) {}
-    return;
-  }
-  if (isFirstPerson && pointerLocked) {
-    ndcPointer.set(0, 0);
-  } else {
-    ndcPointer.x = (e.clientX / window.innerWidth) * 2 - 1;
-    ndcPointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
-  }
+function capturePointerState() {
+  if (!physicsWorld || !cameraSpec) return null;
+  const isFirstPerson = cameraSpec.type === 'firstPerson';
+  const useCenter = isFirstPerson && pointerLocked;
+  if (!useCenter && !pointerKnown) return null;
+  const nx = useCenter ? 0 : pointerNdcX;
+  const ny = useCenter ? 0 : pointerNdcY;
+  ndcPointer.set(nx, ny);
   raycaster.setFromCamera(ndcPointer, camera);
   const hits = raycaster.intersectObjects(bodiesGroup.children, true);
   let hitPayload = null;
@@ -1684,11 +1699,119 @@ canvas.addEventListener('pointerdown', (e) => {
       break;
     }
   }
-  sendEvents([{ type: 'mousedown', button: e.button, hit: hitPayload }]);
+  const o = raycaster.ray.origin;
+  const d = raycaster.ray.direction;
+  return {
+    screen: [nx, ny],
+    rayOrigin: [o.x, o.y, o.z],
+    rayDir: [d.x, d.y, d.z],
+    hit: hitPayload,
+  };
+}
+
+function processPointerEvents(now) {
+  if (!pointerDirty || !wsConnected || !physicsWorld || !cameraSpec) return;
+  pointerDirty = false;
+
+  const needHover = !!pointerConfig.hoverEvents;
+  const mm = pointerConfig.mouseMove || { type: 'off' };
+  const needMove =
+    mm.type === 'sample' || (mm.type === 'dragOnly' && pointerButtonsDown > 0);
+  if (!needHover && !needMove) return;
+
+  let ptr = null;
+  const pending = [];
+
+  if (needHover) {
+    ptr = capturePointerState();
+    const hitId = ptr && ptr.hit ? ptr.hit.id : null;
+    if (hitId !== lastHoveredBodyId) {
+      lastHoveredBodyId = hitId;
+      pending.push({ type: 'hoverChanged', id: hitId });
+    }
+  }
+
+  if (needMove) {
+    const minIntervalMs = typeof mm.minIntervalMs === 'number' ? mm.minIntervalMs : 50;
+    const minPixels = typeof mm.minPixels === 'number' ? mm.minPixels : 4;
+    const elapsed = now - lastMouseMoveSentMs;
+    const distPx = Math.hypot(
+      pointerClientX - lastMouseMoveSentX,
+      pointerClientY - lastMouseMoveSentY
+    );
+    if (elapsed >= minIntervalMs && distPx >= minPixels) {
+      if (!ptr) ptr = capturePointerState();
+      if (ptr) {
+        lastMouseMoveSentMs = now;
+        lastMouseMoveSentX = pointerClientX;
+        lastMouseMoveSentY = pointerClientY;
+        pending.push({ type: 'mousemove', pointer: ptr });
+      }
+    }
+  }
+
+  if (pending.length > 0) {
+    sendEvents(pending, ptr);
+  }
+}
+
+document.addEventListener('pointerlockchange', () => {
+  pointerLocked = document.pointerLockElement === canvas;
+  updatePointerCrosshairPosition();
+  updateStatusBadge();
 });
 
-canvas.addEventListener('pointerup', (e) => {
-  sendEvents([{ type: 'mouseup', button: e.button }]);
+window.addEventListener(
+  'pointermove',
+  (e) => {
+    pointerKnown = true;
+    pointerClientX = e.clientX;
+    pointerClientY = e.clientY;
+    pointerNdcX = (e.clientX / window.innerWidth) * 2 - 1;
+    pointerNdcY = -(e.clientY / window.innerHeight) * 2 + 1;
+    pointerDirty = true;
+    updatePointerCrosshairPosition();
+  },
+  { passive: true }
+);
+
+document.addEventListener('mousemove', (e) => {
+  if (!cameraSpec || cameraSpec.type !== 'firstPerson' || !pointerLocked) return;
+  const sens = typeof cameraSpec.sensitivity === 'number' ? cameraSpec.sensitivity : 0.0022;
+  const minP = typeof cameraSpec.minPitch === 'number' ? cameraSpec.minPitch : -1.45;
+  const maxP = typeof cameraSpec.maxPitch === 'number' ? cameraSpec.maxPitch : 1.45;
+  fpYaw -= e.movementX * sens;
+  fpPitch = THREE.MathUtils.clamp(fpPitch - e.movementY * sens, minP, maxP);
+  pointerDirty = true;
+});
+
+canvas.addEventListener('pointerdown', (e) => {
+  ensureAudio();
+  pointerButtonsDown += 1;
+  pointerKnown = true;
+  pointerClientX = e.clientX;
+  pointerClientY = e.clientY;
+  pointerNdcX = (e.clientX / window.innerWidth) * 2 - 1;
+  pointerNdcY = -(e.clientY / window.innerHeight) * 2 + 1;
+  updatePointerCrosshairPosition();
+
+  const isFirstPerson = cameraSpec && cameraSpec.type === 'firstPerson';
+  if (isFirstPerson && !pointerLocked) {
+    try {
+      canvas.requestPointerLock();
+    } catch (_) {}
+    return;
+  }
+  const ptr = capturePointerState();
+  const hitPayload = ptr ? ptr.hit : null;
+  sendEvents([{ type: 'mousedown', button: e.button, hit: hitPayload }], ptr);
+});
+
+window.addEventListener('pointerup', (e) => {
+  pointerButtonsDown = Math.max(0, pointerButtonsDown - 1);
+  if (e.target === canvas) {
+    sendEvents([{ type: 'mouseup', button: e.button }]);
+  }
 });
 
 canvas.addEventListener('contextmenu', (e) => {
@@ -1719,6 +1842,12 @@ async function main() {
       const data = JSON.parse(msg.data);
       if (data.type === 'config') {
         if (data.mode) runtimeMode = data.mode;
+        if (typeof data.hoverEvents === 'boolean') {
+          pointerConfig.hoverEvents = data.hoverEvents;
+        }
+        if (data.mouseMove) {
+          pointerConfig.mouseMove = data.mouseMove;
+        }
       } else if (data.type === 'reset') {
         applyReset(data);
       } else if (data.type === 'delta') {
@@ -1770,6 +1899,7 @@ async function main() {
       }
       syncVisuals(dt, interpAlpha);
       updateCamera(dt);
+      processPointerEvents(now);
     }
     renderer.render(threeScene, camera);
   }

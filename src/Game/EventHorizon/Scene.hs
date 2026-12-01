@@ -382,6 +382,9 @@ data HudAnchor
 data HudElement
   = HudText !HudAnchor !Text
   | HudCrosshair
+  | -- | Aiming reticle that follows the live mouse cursor directly in the
+    -- browser at 0 ms lag (zero Haskell events). Centers automatically in Pointer Lock.
+    HudPointerCrosshair
   | HudBanner !Text !Text
   deriving (Eq, Show)
 

@@ -73,6 +73,33 @@
     .hud-crosshair::after {
       top: 10px; left: 0; width: 22px; height: 2px;
     }
+    .hud-pointer-crosshair {
+      position: fixed;
+      top: 0;
+      left: 0;
+      width: 28px;
+      height: 28px;
+      margin-left: -14px;
+      margin-top: -14px;
+      border: 2px solid rgba(255, 255, 255, 0.9);
+      border-radius: 50%;
+      box-shadow: 0 0 6px rgba(0, 0, 0, 0.75);
+      pointer-events: none;
+      will-change: transform;
+    }
+    .hud-pointer-crosshair::before,
+    .hud-pointer-crosshair::after {
+      content: "";
+      position: absolute;
+      background: rgba(255, 255, 255, 0.92);
+      box-shadow: 0 0 3px rgba(0, 0, 0, 0.75);
+    }
+    .hud-pointer-crosshair::before {
+      left: 11px; top: 3px; width: 2px; height: 18px;
+    }
+    .hud-pointer-crosshair::after {
+      top: 11px; left: 3px; width: 18px; height: 2px;
+    }
     .hud-banner {
       position: absolute;
       top: 50%;

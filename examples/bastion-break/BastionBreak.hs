@@ -491,6 +491,8 @@ stepSiege ev snap ss0 =
             else fireAt snap hitPt ss
         MouseDown _ _ -> (ss, [])
         MouseUp _ -> (ss, [])
+        HoverChanged _ -> (ss, [])
+        MouseMove _ -> (ss, [])
         KeyDown KeySpace ->
           case ssStatus ss of
             FortressCleared -> advanceIfCleared ss
@@ -1035,4 +1037,6 @@ buildHud ss fort =
               "SIEGE VICTORIOUS!"
               ("All 3 fortresses demolished!\nFinal Score: " <> T.pack (show (ssScore ss)) <> "\nPress [R] to play again")
           ]
-   in [leftHud, rightHud, hintHud, controlsHud] <> banner
+   in [leftHud, rightHud, hintHud, controlsHud]
+        <> [HudPointerCrosshair | ssStatus ss == Playing]
+        <> banner

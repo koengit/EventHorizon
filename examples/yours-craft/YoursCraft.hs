@@ -271,6 +271,8 @@ stepVoxel ev snap vs = case ev of
                   else (vs, [])
   MouseDown _ _ -> (vs, [])
   MouseUp _ -> (vs, [])
+  HoverChanged _ -> (vs, [])
+  MouseMove _ -> (vs, [])
   CollisionStart _ _ -> (vs, [])
   CollisionEnd _ _ -> (vs, [])
 

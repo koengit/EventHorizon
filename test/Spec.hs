@@ -197,10 +197,13 @@ testSkyAce = do
 
   -- Shooting spawns bullet ahead of player using Snapshot and emits laser sound
   let playerSnap =
-        Snapshot 1.0 $
-          Map.singleton
-            SkyAce.Player
-            (BodyState (Vec3 10 20 30) mempty (Vec3 0 0 (-25)) vZero)
+        Snapshot
+          1.0
+          ( Map.singleton
+              SkyAce.Player
+              (BodyState (Vec3 10 20 30) mempty (Vec3 0 0 (-25)) vZero)
+          )
+          Nothing
       (gShot, shotCmds) = SkyAce.stepGame (KeyDown KeySpace) playerSnap g0
   assertBool "shooting spawns 1 bullet" (IM.size (SkyAce.gsBullets gShot) == 1)
   assertBool "shooting emits audio command" (not (null shotCmds))
@@ -214,10 +217,13 @@ testSkyAce = do
   let ((w, idx) : _) = Map.keys (SkyAce.gsTargets gShot)
       targetBid = SkyAce.Target w idx
       hitSnap =
-        Snapshot 1.5 $
-          Map.singleton
-            targetBid
-            (BodyState (Vec3 0 25 (-10)) mempty vZero vZero)
+        Snapshot
+          1.5
+          ( Map.singleton
+              targetBid
+              (BodyState (Vec3 0 25 (-10)) mempty vZero vZero)
+          )
+          Nothing
       gHit =
         SkyAce.handleEvent
           (CollisionStart (SkyAce.Bullet (SkyAce.bulletNum bullet)) targetBid)
@@ -380,13 +386,16 @@ testBastionBreak = do
       sc0 = BastionBreak.renderSiege s0
   assertBool "island is present in sceneTree" (findBody BastionBreak.Island sc0 /= Nothing)
   let snap1 =
-        Snapshot 1.0 $
-          Map.fromList
-            [ (BastionBreak.Tnt 1, BodyState (Vec3 0 0.75 0) mempty vZero vZero)
-            , (BastionBreak.Block 1, BodyState (Vec3 (-3.2) 2.0 0) mempty vZero vZero)
-            , (BastionBreak.Idol 1, BodyState (Vec3 0 5.85 0) mempty vZero vZero)
-            , (BastionBreak.Idol 2, BodyState (Vec3 0 9.85 0) mempty vZero vZero)
-            ]
+        Snapshot
+          1.0
+          ( Map.fromList
+              [ (BastionBreak.Tnt 1, BodyState (Vec3 0 0.75 0) mempty vZero vZero)
+              , (BastionBreak.Block 1, BodyState (Vec3 (-3.2) 2.0 0) mempty vZero vZero)
+              , (BastionBreak.Idol 1, BodyState (Vec3 0 5.85 0) mempty vZero vZero)
+              , (BastionBreak.Idol 2, BodyState (Vec3 0 9.85 0) mempty vZero vZero)
+              ]
+          )
+          Nothing
       (sShot, shotCmds) =
         BastionBreak.stepSiege
           (MouseDown MouseLeft (Just (BastionBreak.Tnt 1, Vec3 0 0.75 0)))
@@ -654,12 +663,15 @@ testSkyAceMulti = do
 
   -- Independent steering per pilot
   let snapBoth =
-        Snapshot 1.0 $
-          Map.fromList
-            [ (SkyAce.Player, BodyState (Vec3 0 18 52) mempty (Vec3 0 0 (-25)) vZero)
-            , (SkyAce.Player2, BodyState (Vec3 16 18 52) mempty (Vec3 0 0 (-25)) vZero)
-            , (SkyAce.Target 1 1, BodyState (Vec3 0 25 (-10)) mempty vZero vZero)
-            ]
+        Snapshot
+          1.0
+          ( Map.fromList
+              [ (SkyAce.Player, BodyState (Vec3 0 18 52) mempty (Vec3 0 0 (-25)) vZero)
+              , (SkyAce.Player2, BodyState (Vec3 16 18 52) mempty (Vec3 0 0 (-25)) vZero)
+              , (SkyAce.Target 1 1, BodyState (Vec3 0 25 (-10)) mempty vZero vZero)
+              ]
+          )
+          Nothing
       (g1, _) = gameStep SkyAce.skyAceMultiGame (PlayerInput SkyAce.Pilot1 (InKeyDown (KeyChar 'a'))) snapBoth g0
       (g2, _) = gameStep SkyAce.skyAceMultiGame (PlayerInput SkyAce.Pilot2 (InKeyDown KeyShift)) snapBoth g1
       scSteer = combineScene (gameWorld SkyAce.skyAceMultiGame g2) (gameView SkyAce.skyAceMultiGame SkyAce.Pilot1 g2)
@@ -756,33 +768,45 @@ testRollbackEngine = do
 
   -- 2. Deterministic hashSnapshot with 1 mm quantization & quaternion sign invariance
   let snapA =
-        Snapshot 1.0 $
-          Map.fromList
-            [ (SkyAce.Player, BodyState (Vec3 1.0001 2.0 3.0) (Quat 0 0 0 1) (Vec3 0 0 (-25)) vZero)
-            , (SkyAce.Player2, BodyState (Vec3 16.0 18.0 52.0) (Quat 0 0.7071 0 0.7071) vZero vZero)
-            ]
+        Snapshot
+          1.0
+          ( Map.fromList
+              [ (SkyAce.Player, BodyState (Vec3 1.0001 2.0 3.0) (Quat 0 0 0 1) (Vec3 0 0 (-25)) vZero)
+              , (SkyAce.Player2, BodyState (Vec3 16.0 18.0 52.0) (Quat 0 0.7071 0 0.7071) vZero vZero)
+              ]
+          )
+          Nothing
       snapSameMmAndNegQuat =
-        Snapshot 99.0 $
-          Map.fromList
-            [ (SkyAce.Player, BodyState (Vec3 1.0002 2.0 3.0) (Quat 0 0 0 (-1)) (Vec3 0 0 (-25)) vZero)
-            , (SkyAce.Player2, BodyState (Vec3 16.0 18.0 52.0) (Quat 0 (-0.7071) 0 (-0.7071)) vZero vZero)
-            ]
+        Snapshot
+          99.0
+          ( Map.fromList
+              [ (SkyAce.Player, BodyState (Vec3 1.0002 2.0 3.0) (Quat 0 0 0 (-1)) (Vec3 0 0 (-25)) vZero)
+              , (SkyAce.Player2, BodyState (Vec3 16.0 18.0 52.0) (Quat 0 (-0.7071) 0 (-0.7071)) vZero vZero)
+              ]
+          )
+          Nothing
       snapMoved =
-        Snapshot 1.0 $
-          Map.fromList
-            [ (SkyAce.Player, BodyState (Vec3 1.05 2.0 3.0) (Quat 0 0 0 1) (Vec3 0 0 (-25)) vZero)
-            , (SkyAce.Player2, BodyState (Vec3 16.0 18.0 52.0) (Quat 0 0.7071 0 0.7071) vZero vZero)
-            ]
+        Snapshot
+          1.0
+          ( Map.fromList
+              [ (SkyAce.Player, BodyState (Vec3 1.05 2.0 3.0) (Quat 0 0 0 1) (Vec3 0 0 (-25)) vZero)
+              , (SkyAce.Player2, BodyState (Vec3 16.0 18.0 52.0) (Quat 0 0.7071 0 0.7071) vZero vZero)
+              ]
+          )
+          Nothing
   assertBool "hashSnapshot ignores sub-mm jitter and q/-q sign flip" (hashSnapshot snapA == hashSnapshot snapSameMmAndNegQuat)
   assertBool "hashSnapshot changes when a body moves > 1 mm" (hashSnapshot snapA /= hashSnapshot snapMoved)
 
   -- 3. Full 2-client + 1-server rollback simulation with 4-tick latency on SkyAce.skyAceMultiGame
   let initSnap =
-        Snapshot 0.0 $
-          Map.fromList
-            [ (SkyAce.Player, BodyState (Vec3 0 18 52) mempty (Vec3 0 0 (-25)) vZero)
-            , (SkyAce.Player2, BodyState (Vec3 16 18 52) mempty (Vec3 0 0 (-25)) vZero)
-            ]
+        Snapshot
+          0.0
+          ( Map.fromList
+              [ (SkyAce.Player, BodyState (Vec3 0 18 52) mempty (Vec3 0 0 (-25)) vZero)
+              , (SkyAce.Player2, BodyState (Vec3 16 18 52) mempty (Vec3 0 0 (-25)) vZero)
+              ]
+          )
+          Nothing
       initW = gameInit SkyAce.skyAceMultiGame
       initTm = reconcileTickTimers (wsTimers (gameWorld SkyAce.skyAceMultiGame initW)) emptyTickTimers
 
@@ -804,7 +828,7 @@ testRollbackEngine = do
                   pos' = bsPos prev + dt *^ vel'
                in Map.insert (bodyId b) (prev {bsPos = pos', bsVel = vel'}) acc
             bodies' = foldl stepBody Map.empty (treeBodies (wsTree ws1))
-            s1 = Snapshot (snapTime s0 + dt) bodies'
+            s1 = Snapshot (snapTime s0 + dt) bodies' Nothing
             tm2 = reconcileTickTimers (wsTimers ws1) tm1
          in (w1, s1, tm2, cmds)
 
@@ -1002,6 +1026,44 @@ testYoursCraft = do
   assertBool "ModelMesh encodes glTF URL in patch JSON" ("spaceship.glb" `isInfixOf` assetStr)
   assertBool "textured encodes texture URL in patch JSON" ("brick.png" `isInfixOf` assetStr)
   assertBool "SoundFile encodes audio URL in patch JSON" ("boom.wav" `isInfixOf` assetStr)
+
+  -- 4-tier mouse/pointer architecture tests (snapPointer, HudPointerCrosshair, HoverChanged, MouseMove, Config)
+  let cfgDef = defaultConfig "Test"
+  assertBool "cfgHoverEvents defaults to False" (not (cfgHoverEvents cfgDef))
+  assertBool "cfgMouseMove defaults to MouseMoveOff" (cfgMouseMove cfgDef == MouseMoveOff)
+  let cfgJson = show (encodeConfigPayload "single" True (MouseMoveSample 0.05 4.0))
+  assertBool "encodeConfigPayload includes hoverEvents and sample mode" ("hoverEvents" `isInfixOf` cfgJson && "sample" `isInfixOf` cfgJson)
+
+  let ptrScene :: Scene String Void
+      ptrScene =
+        defaultScene
+          { sceneTree = bodies [staticBody "crate-1" (at (Vec3 1 2 3)) NoCollider (cube 1)]
+          , sceneHud = [HudPointerCrosshair]
+          }
+      (ptrPatch, _) = diffScene Nothing ptrScene
+      (ptrPatchJson, wsPtr) = encodePatch ptrPatch [] emptyWireState
+  assertBool "HudPointerCrosshair encodes pointerCrosshair in patch JSON" ("pointerCrosshair" `isInfixOf` show ptrPatchJson)
+  let widCrate = Map.findWithDefault 0 "crate-1" (idToWire (Proto.wsBodies wsPtr))
+      rawBatchJson =
+        LBS.pack $
+          "{\"epoch\":0,\"time\":2.5,"
+            <> "\"events\":[{\"type\":\"hoverChanged\",\"id\":"
+            <> show widCrate
+            <> "},{\"type\":\"mousemove\",\"pointer\":{\"screen\":[0.25,-0.5],\"rayOrigin\":[0,5,10],\"rayDir\":[0,-0.2,-0.98],\"hit\":{\"id\":"
+            <> show widCrate
+            <> ",\"point\":[1,2,3]}}}],"
+            <> "\"pointer\":{\"screen\":[0.25,-0.5],\"rayOrigin\":[0,5,10],\"rayDir\":[0,-0.2,-0.98],\"hit\":{\"id\":"
+            <> show widCrate
+            <> ",\"point\":[1,2,3]}}}"
+  case decodeClientBatch rawBatchJson of
+    Left err -> assertBool ("decodeClientBatch pointer batch failed: " <> err) False
+    Right batch -> case resolveClientBatch batch wsPtr of
+      Nothing -> assertBool "resolveClientBatch should accept epoch 0" False
+      Just (evs, snapOut, _) -> do
+        let expectedPtr = PointerState (0.25, -0.5) (Vec3 0 5 10) (Vec3 0 (-0.2) (-0.98)) (Just ("crate-1", Vec3 1 2 3))
+        assertBool "snapPointer resolves typed BodyId and 3D ray" (snapPointer snapOut == Just expectedPtr)
+        assertBool "HoverChanged resolves typed BodyId" (HoverChanged (Just "crate-1") `elem` evs)
+        assertBool "MouseMove resolves typed PointerState" (MouseMove expectedPtr `elem` evs)
 
 main :: IO ()
 main = do

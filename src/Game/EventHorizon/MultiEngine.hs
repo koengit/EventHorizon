@@ -86,6 +86,8 @@ data RawInput
   | RawInKeyUp !Key
   | RawInMouseDown !MouseButton !(Maybe (Int, Vec3))
   | RawInMouseUp !MouseButton
+  | RawInHoverChanged !(Maybe Int)
+  | RawInMouseMove !P.RawPointerState
   deriving (Eq, Show)
 
 -- | Compact multiplayer network message exchanged between 'serveMulti' and
@@ -169,6 +171,16 @@ instance ToJSON RawInput where
         ]
     RawInMouseUp btn ->
       Aeson.object ["t" .= ("mu" :: Text), "b" .= mouseBtnToInt btn]
+    RawInHoverChanged mWid ->
+      Aeson.object ["t" .= ("hc" :: Text), "id" .= mWid]
+    RawInMouseMove rps ->
+      Aeson.object
+        [ "t" .= ("mm" :: Text)
+        , "s" .= [fst (P.rpsScreen rps), snd (P.rpsScreen rps)]
+        , "o" .= vec3ToVal (P.rpsRayOrigin rps)
+        , "d" .= vec3ToVal (P.rpsRayDir rps)
+        , "h" .= fmap (\(wid, pt) -> Aeson.object ["id" .= wid, "p" .= vec3ToVal pt]) (P.rpsHit rps)
+        ]
 
 instance FromJSON RawInput where
   parseJSON = Aeson.withObject "RawInput" $ \o -> do
@@ -189,6 +201,26 @@ instance FromJSON RawInput where
               >>= pure . Just
         pure (RawInMouseDown b hit)
       "mu" -> RawInMouseUp . intToMouseBtn <$> o .: "b"
+      "hc" -> RawInHoverChanged <$> o .:? "id"
+      "mm" -> do
+        scr <- o .: "s" >>= \v -> do
+          xs <- parseJSON v
+          case xs of
+            [x, y] -> pure (x, y)
+            _ -> fail "Expected 2-element screen pair"
+        orig <- o .: "o" >>= parseVec3Val
+        dir <- o .: "d" >>= parseVec3Val
+        mH <- o .:? "h"
+        hit <- case mH of
+          Nothing -> pure Nothing
+          Just Aeson.Null -> pure Nothing
+          Just hv ->
+            Aeson.withObject
+              "Hit"
+              (\ho -> (,) <$> ho .: "id" <*> (ho .: "p" >>= parseVec3Val))
+              hv
+              >>= pure . Just
+        pure (RawInMouseMove (P.RawPointerState scr orig dir hit))
       other -> fail ("Unknown RawInput tag: " <> T.unpack other)
 
 instance ToJSON NetMsg where
@@ -407,7 +439,7 @@ mergeSnapDelta simT tbl delta prevSnap =
           )
           (snapBodies prevSnap)
           delta
-   in Snapshot {snapTime = simT, snapBodies = bodies'}
+   in Snapshot {snapTime = simT, snapBodies = bodies', snapPointer = Nothing}
 
 resolveCollisions :: Ord bid => P.IdTable bid -> [P.RawEvent] -> [MultiEvent pid bid tid]
 resolveCollisions tbl rawCols =
@@ -527,9 +559,9 @@ loadStaticFile relPath = do
       dataPath <- getDataFileName relPath
       LBS.readFile dataPath
 
-encodeConfigMsg :: Text -> LBS.ByteString
-encodeConfigMsg mode =
-  Aeson.encode (Aeson.object ["type" .= ("config" :: Text), "mode" .= mode])
+encodeConfigMsg :: Config -> Text -> LBS.ByteString
+encodeConfigMsg cfg mode =
+  P.encodeConfigPayload mode (cfgHoverEvents cfg) (cfgMouseMove cfg)
 
 encodePosesMsg
   :: Ord bid
@@ -592,6 +624,8 @@ resolveRawInput tbl ri = case ri of
           pure (bid, pt)
      in InMouseDown b hit
   RawInMouseUp b -> InMouseUp b
+  RawInHoverChanged mWid -> InHoverChanged (mWid >>= (`P.lookupWireId` tbl))
+  RawInMouseMove rps -> InMouseMove (P.resolveRawPointer tbl rps)
 
 rawEventsToInputs :: P.IdTable bid -> [P.RawEvent] -> [InputEvent bid]
 rawEventsToInputs tbl = mapMaybe go
@@ -605,6 +639,8 @@ rawEventsToInputs tbl = mapMaybe go
             pure (bid, pt)
        in Just (InMouseDown b hit)
     go (P.RawMouseUp b) = Just (InMouseUp b)
+    go (P.RawHoverChanged mWid) = Just (InHoverChanged (mWid >>= (`P.lookupWireId` tbl)))
+    go (P.RawMouseMove rps) = Just (InMouseMove (P.resolveRawPointer tbl rps))
     go _ = Nothing
 
 rawEventsToRawInputs :: [P.RawEvent] -> [RawInput]
@@ -614,6 +650,8 @@ rawEventsToRawInputs = mapMaybe go
     go (P.RawKeyUp k) = Just (RawInKeyUp k)
     go (P.RawMouseDown b mHit) = Just (RawInMouseDown b mHit)
     go (P.RawMouseUp b) = Just (RawInMouseUp b)
+    go (P.RawHoverChanged mWid) = Just (RawInHoverChanged mWid)
+    go (P.RawMouseMove rps) = Just (RawInMouseMove rps)
     go _ = Nothing
 
 parsePlayerQuery :: BS.ByteString -> Maybe Int
@@ -850,7 +888,7 @@ localWsHandler cfg game stateVar pending = do
     when (cfgDebug cfg) $
       putStrLn ("EventHorizon Multi: connected client #" <> show cid <> " as " <> show pid)
 
-    WS.sendTextData conn (encodeConfigMsg "authoritative")
+    WS.sendTextData conn (encodeConfigMsg cfg "authoritative")
     WS.sendTextData conn initPayload
     forM_ initPoseMsg (WS.sendTextData conn)
 
@@ -1182,7 +1220,7 @@ connectMulti host port cfg game = do
       let app =
             WaiWS.websocketsOr
               WS.defaultConnectionOptions
-              (predictBrowserHandler game stateVar)
+              (predictBrowserHandler cfg game stateVar)
               (serveStaticHttp (cfgAssetsDir cfg) indexHtml bundleJs)
       Warp.run localPort app
         `finally` (killThread tickTid >> killThread recvTid)
@@ -1215,10 +1253,11 @@ serverReceiverLoop srvConn stateVar =
 
 predictBrowserHandler
   :: (Ord bid, Ord tid)
-  => Game pid bid tid world
+  => Config
+  -> Game pid bid tid world
   -> MVar (PredictClientState pid bid tid world)
   -> WS.ServerApp
-predictBrowserHandler game stateVar pending = do
+predictBrowserHandler cfg game stateVar pending = do
   conn <- WS.acceptRequest pending
   WS.withPingThread conn 30 (pure ()) $ do
     (initPayload, initPoseMsg) <-
@@ -1238,7 +1277,7 @@ predictBrowserHandler game stateVar pending = do
                 }
         pure (st {pcsBrowser = Just bc}, (payload, mPose))
 
-    WS.sendTextData conn (encodeConfigMsg "authoritative")
+    WS.sendTextData conn (encodeConfigMsg cfg "authoritative")
     WS.sendTextData conn initPayload
     forM_ initPoseMsg (WS.sendTextData conn)
 

@@ -48,6 +48,8 @@ data InputEvent bid
   | InKeyUp !Key
   | InMouseDown !MouseButton !(Maybe (bid, Vec3))
   | InMouseUp !MouseButton
+  | InHoverChanged !(Maybe bid)
+  | InMouseMove !(PointerState bid)
   deriving (Eq, Show)
 
 -- | Events that wake a multi-user pure game update function.
@@ -174,6 +176,8 @@ singlePlayerGame initW toScene onEv =
                   InKeyUp k -> KeyUp k
                   InMouseDown b h -> MouseDown b h
                   InMouseUp b -> MouseUp b
+                  InHoverChanged mh -> HoverChanged mh
+                  InMouseMove ptr -> MouseMove ptr
                 (w', cmds) = onEv ev snap w
              in (w', map WorldCmd cmds)
           WorldCollisionStart a b ->

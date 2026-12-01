@@ -2,6 +2,8 @@ module Game.EventHorizon.Types
   ( -- * Input
     Key (..)
   , MouseButton (..)
+  , MouseMoveMode (..)
+  , PointerState (..)
 
     -- * Events
   , Event (..)
@@ -56,6 +58,28 @@ data MouseButton
   | MouseRight
   deriving (Eq, Ord, Show)
 
+-- | Controls opt-in throttled 'MouseMove' event delivery from the browser.
+-- All rate-limiting, coalescing, and pixel-distance filtering is hidden inside
+-- the runtime; games default to 'MouseMoveOff' (zero motion events).
+data MouseMoveMode
+  = MouseMoveOff
+  | -- | Deliver 'MouseMove' at most once per @minIntervalSec@ when the cursor
+    -- has moved at least @minPixels@ (zero events while stationary).
+    MouseMoveSample !Double !Double
+  | -- | Like 'MouseMoveSample', but only while at least one mouse button is held.
+    MouseMoveDragOnly !Double !Double
+  deriving (Eq, Show)
+
+-- | Pointer coordinates, 3D camera ray, and nearest raycast hit under the cursor.
+-- Piggybacked automatically onto every 'Snapshot' ('snapPointer') with zero extra events.
+data PointerState bid = PointerState
+  { ptrScreen :: !(Double, Double)
+  , ptrRayOrigin :: !Vec3
+  , ptrRayDir :: !Vec3
+  , ptrHit :: !(Maybe (bid, Vec3))
+  }
+  deriving (Eq, Show)
+
 -- | Events that wake the pure game update function.
 -- Parameterized by the user's body identifier type @bid@ and timer identifier type @tid@.
 data Event bid tid
@@ -65,6 +89,10 @@ data Event bid tid
   | -- | Mouse button pressed, with an optional 3D raycast hit @(bodyId, worldPoint)@.
     MouseDown !MouseButton !(Maybe (bid, Vec3))
   | MouseUp !MouseButton
+  | -- | Opt-in ('Game.EventHorizon.cfgHoverEvents'): fires only when the 3D body under the cursor changes.
+    HoverChanged !(Maybe bid)
+  | -- | Opt-in ('Game.EventHorizon.cfgMouseMove'): sampled pointer motion event.
+    MouseMove !(PointerState bid)
   | CollisionStart !bid !bid
   | CollisionEnd !bid !bid
   | TimerFired !tid
@@ -79,15 +107,16 @@ data BodyState = BodyState
   }
   deriving (Eq, Show)
 
--- | Snapshot of simulation time and body states at the instant an event fires.
+-- | Snapshot of simulation time, body states, and pointer state at the instant an event fires.
 data Snapshot bid = Snapshot
   { snapTime :: !Double
   , snapBodies :: !(Map bid BodyState)
+  , snapPointer :: !(Maybe (PointerState bid))
   }
   deriving (Eq, Show)
 
 emptySnapshot :: Snapshot bid
-emptySnapshot = Snapshot 0 Map.empty
+emptySnapshot = Snapshot 0 Map.empty Nothing
 
 lookupBody :: Ord bid => bid -> Snapshot bid -> Maybe BodyState
 lookupBody bid snap = Map.lookup bid (snapBodies snap)

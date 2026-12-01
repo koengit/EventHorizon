@@ -393,6 +393,8 @@ stepPuzzle ev _snap ps = case ev of
           [] -> (ps, [])
   MouseDown _ _ -> (ps, [])
   MouseUp _ -> (ps, [])
+  HoverChanged _ -> (ps, [])
+  MouseMove _ -> (ps, [])
   KeyDown k ->
     (ps {psHeldKeys = Set.insert k (psHeldKeys ps)}, [])
   KeyUp k ->

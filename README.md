@@ -125,16 +125,27 @@ You can test `step` directly in pure Haskell unit tests, run the game locally/ov
 
 ## How It Works Under the Hood
 
-Giving the programmer a purely functional, local-feeling model while sustaining 60 FPS 3D physics, tens of thousands of bodies, and smooth multiplayer rests on four architectural mechanisms:
+Giving the programmer a purely functional, local-feeling model while sustaining 60 FPS 3D physics, tens of thousands of bodies, responsive mouse interaction, and smooth multiplayer rests on five architectural mechanisms:
 
 ### 1. Hybrid Continuous/Discrete Split (Zero Frame Ticks in Haskell)
 
 EventHorizon splits the game cleanly at the boundary between **continuous dynamics** and **discrete game logic**:
 
-- **Continuous 60 Hz runtime (Three.js + Rapier3D)**: Rigid-body dynamics, collisions, constraints, kinematic interpolation, camera tracking, and declarative continuous controllers (`WalkDrive`, `VelocityDrive`, `ForceDrive`, `SeekDrive`, `FlightDrive`) execute continuously at 60 FPS inside the browser/physics engine.
-- **Discrete pure Haskell logic**: Haskell wakes *only* when something discrete happens—`KeyDown`/`KeyUp` (OS key-repeat suppressed, held keys auto-released on window blur), `MouseDown`/`MouseUp` (with built-in 3D raycast picking `Maybe (BodyId, Vec3)`), `CollisionStart`/`CollisionEnd`, or `TimerFired`. Each event arrives with an immutable `Snapshot BodyId` containing simulation time (`snapTime`) and live physics poses/velocities.
+- **Continuous 60 Hz runtime (Three.js + Rapier3D)**: Rigid-body dynamics, collisions, constraints, kinematic interpolation, camera tracking, mouse-look (`FirstPersonCamera`), and declarative continuous controllers (`WalkDrive`, `CameraWalkDrive`, `VelocityDrive`, `ForceDrive`, `SeekDrive`, `FlightDrive`) execute continuously at 60 FPS inside the browser/physics engine.
+- **Discrete pure Haskell logic**: Haskell wakes *only* when something discrete happens—`KeyDown`/`KeyUp` (OS key-repeat suppressed, held keys auto-released on window blur), `MouseDown`/`MouseUp` (with built-in 3D raycast picking `Maybe (BodyId, Vec3)`), opt-in `HoverChanged`/`MouseMove`, `CollisionStart`/`CollisionEnd`, or `TimerFired`. Each event arrives with an immutable `Snapshot BodyId` containing simulation time (`snapTime`), live physics poses/velocities, and the live pointer state (`snapPointer`).
 
-### 2. Type-Safe Wire Interning & Delta Snapshots
+### 2. High-Frequency Mouse & Pointer Handling (Without 1000 Hz Event Spam)
+
+**The problem:** Modern mice report motion at 125–1000 Hz. Streaming raw `mousemove` coordinates to Haskell would break EventHorizon's event-driven architecture, flood WebSockets, and make mouse-following visuals (like crosshairs or first-person aiming) feel laggy. Yet games still need the mouse for far more than just moving a camera.
+
+**How EventHorizon solves it** (hiding all coalescing, rate-limiting, and pointer-speed math inside the runtime):
+
+1. **Always-available pointer in `Snapshot` (`snapPointer`) — zero extra events**: Every incoming event automatically piggybacks `PointerState BodyId` (screen NDC coordinates, 3D camera ray origin/direction, and nearest raycast hit `Maybe (BodyId, Vec3)`), so any keypress or timer knows where the mouse is pointing right now.
+2. **Declarative 0 ms browser-side tracking**: First-person mouse-look (`FirstPersonCamera` + `CameraWalkDrive`, used in **YoursCraft**) and mouse-following reticles (`HudPointerCrosshair`, used in **Bastion Break**) run directly inside the browser at full display refresh rate with **zero Haskell events**.
+3. **Opt-in discrete hover transitions (`cfgHoverEvents = True`)**: The browser raycasts locally (coalesced once per animation frame) and wakes Haskell with `HoverChanged (Maybe BodyId)` *only when the hovered 3D body changes* (~1–5 events/sec instead of 1000/sec).
+4. **Opt-in sampled `MouseMove` (`cfgMouseMove`)**: For freehand dragging/sculpting where Haskell genuinely needs coordinates, `MouseMoveSample minSec minPx` or `MouseMoveDragOnly minSec minPx` caps motion events by time and pixel-distance thresholds (default `MouseMoveOff`).
+
+### 3. Type-Safe Wire Interning & Delta Snapshots
 
 Your `PlayerId`, `BodyId`, and `TimerId` ADTs never need `ToJSON`/`FromJSON` instances:
 
@@ -143,7 +154,7 @@ Your `PlayerId`, `BodyId`, and `TimerId` ADTs never need `ToJSON`/`FromJSON` ins
 - On the return path, the browser skips all `Static` and `Sensor` bodies and transmits **only dynamic/kinematic bodies that actually moved**, which Haskell merges into a connection-local snapshot cache.
 - In [engine.js](frontend/src/engine.js), repeated Three.js geometries and materials are cached and shared across bodies, and `bodyEvents` defaults to `False` for static geometry so static-vs-static contacts never generate useless events.
 
-### 3. Transparent $O(\Delta \log N)$ Incremental Diffing (`memo` + `SceneTree`)
+### 4. Transparent $O(\Delta \log N)$ Incremental Diffing (`memo` + `SceneTree`)
 
 When a world holds tens of thousands of entities (like a voxel landscape), rebuilding a flat list of bodies and re-diffing all $N$ entries on every click would stall the game.
 
@@ -181,7 +192,7 @@ memo3 :: (a -> b -> c -> d) -> (a -> b -> c -> d)
 | **10,000** | `4.772 ms/step` | `0.1876 ms/step` (**25.4×**) | `0.0156 ms/step` (**306.0×**) |
 | **50,000** | `32.808 ms/step` | `0.1078 ms/step` (**304.4×**) | `0.0258 ms/step` (**1,271.6×**) |
 
-### 4. Deterministic Pure-State + Rapier3D Rollback Multiplayer
+### 5. Deterministic Pure-State + Rapier3D Rollback Multiplayer
 
 Because `world` is a pure immutable Haskell value and Rapier3D supports deterministic binary snapshots, EventHorizon provides smooth client-side prediction without exposing netcode to the game author ([Rollback.hs](src/Game/EventHorizon/Rollback.hs), [MultiEngine.hs](src/Game/EventHorizon/MultiEngine.hs)):
 

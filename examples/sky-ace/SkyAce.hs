@@ -256,6 +256,8 @@ stepGame ev snap gs =
         KeyUp k -> stepMulti (PlayerInput Pilot1 (InKeyUp k)) snap gs
         MouseDown b h -> stepMulti (PlayerInput Pilot1 (InMouseDown b h)) snap gs
         MouseUp b -> stepMulti (PlayerInput Pilot1 (InMouseUp b)) snap gs
+        HoverChanged mh -> stepMulti (PlayerInput Pilot1 (InHoverChanged mh)) snap gs
+        MouseMove ptr -> stepMulti (PlayerInput Pilot1 (InMouseMove ptr)) snap gs
         CollisionStart a b -> stepMulti (WorldCollisionStart a b) snap gs
         CollisionEnd a b -> stepMulti (WorldCollisionEnd a b) snap gs
         TimerFired tid -> stepMulti (WorldTimerFired tid) snap gs
@@ -289,6 +291,8 @@ stepMulti ev snap gs = case ev of
         Crashed _ -> (gs, [])
     InMouseDown _ _ -> (gs, [])
     InMouseUp _ -> (gs, [])
+    InHoverChanged _ -> (gs, [])
+    InMouseMove _ -> (gs, [])
     InKeyDown k ->
       (updatePilot p (\ps -> ps {psHeldKeys = Set.insert k (psHeldKeys ps)}) gs, [])
     InKeyUp k ->

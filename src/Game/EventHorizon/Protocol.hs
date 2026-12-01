@@ -16,13 +16,16 @@ module Game.EventHorizon.Protocol
   , emptyWireState
 
     -- * Raw Client Batch Decoding
+  , RawPointerState (..)
+  , resolveRawPointer
   , RawEvent (..)
   , RawClientBatch (..)
   , decodeClientBatch
   , resolveClientBatch
   , parseKey
 
-    -- * Patch & Command Encoding
+    -- * Patch, Config & Command Encoding
+  , encodeConfigPayload
   , encodePatch
   ) where
 
@@ -121,6 +124,27 @@ data WireState bid tid = WireState
 emptyWireState :: WireState bid tid
 emptyWireState = WireState (-1) emptyIdTable emptyIdTable emptySnapshot
 
+-- | Unresolved pointer state received from the browser client.
+data RawPointerState = RawPointerState
+  { rpsScreen :: !(Double, Double)
+  , rpsRayOrigin :: !Vec3
+  , rpsRayDir :: !Vec3
+  , rpsHit :: !(Maybe (Int, Vec3))
+  }
+  deriving (Eq, Show)
+
+resolveRawPointer :: IdTable bid -> RawPointerState -> PointerState bid
+resolveRawPointer tbl rps =
+  PointerState
+    { ptrScreen = rpsScreen rps
+    , ptrRayOrigin = rpsRayOrigin rps
+    , ptrRayDir = rpsRayDir rps
+    , ptrHit = do
+        (wid, pt) <- rpsHit rps
+        bid <- lookupWireId wid tbl
+        pure (bid, pt)
+    }
+
 -- | Unresolved wire event received from the browser client.
 data RawEvent
   = RawReady
@@ -128,6 +152,8 @@ data RawEvent
   | RawKeyUp !Key
   | RawMouseDown !MouseButton !(Maybe (Int, Vec3))
   | RawMouseUp !MouseButton
+  | RawHoverChanged !(Maybe Int)
+  | RawMouseMove !RawPointerState
   | RawCollisionStart !Int !Int
   | RawCollisionEnd !Int !Int
   | RawTimerFired !Int
@@ -139,6 +165,7 @@ data RawClientBatch = RawClientBatch
   , rcbTime :: !Double
   , rcbEvents :: ![RawEvent]
   , rcbSnapshotDelta :: !(IntMap BodyState)
+  , rcbPointer :: !(Maybe RawPointerState)
   }
   deriving (Eq, Show)
 
@@ -178,6 +205,7 @@ resolveClientBatch batch ws
       Snapshot
         { snapTime = rcbTime batch
         , snapBodies = mergedBodies
+        , snapPointer = fmap (resolveRawPointer (wsBodies ws)) (rcbPointer batch)
         }
 
     resolveEv raw = case raw of
@@ -191,6 +219,10 @@ resolveClientBatch batch ws
               pure (bid, pt)
          in Just (MouseDown btn resolvedHit)
       RawMouseUp btn -> Just (MouseUp btn)
+      RawHoverChanged mWid ->
+        Just (HoverChanged (mWid >>= (`lookupWireId` wsBodies ws)))
+      RawMouseMove rps ->
+        Just (MouseMove (resolveRawPointer (wsBodies ws) rps))
       RawCollisionStart wa wb -> do
         a <- lookupWireId wa (wsBodies ws)
         b <- lookupWireId wb (wsBodies ws)
@@ -202,6 +234,33 @@ resolveClientBatch batch ws
       RawTimerFired wt -> do
         t <- lookupWireId wt (wsTimers ws)
         pure (TimerFired t)
+
+-- | Encode the initial browser runtime configuration message (runtime mode + opt-in pointer event settings).
+encodeConfigPayload :: Text -> Bool -> MouseMoveMode -> LBS.ByteString
+encodeConfigPayload mode hoverOn mmMode =
+  Aeson.encode $
+    Aeson.object
+      [ "type" .= ("config" :: Text)
+      , "mode" .= mode
+      , "hoverEvents" .= hoverOn
+      , "mouseMove" .= mmVal
+      ]
+  where
+    mmVal = case mmMode of
+      MouseMoveOff ->
+        Aeson.object ["type" .= ("off" :: Text)]
+      MouseMoveSample minSec minPx ->
+        Aeson.object
+          [ "type" .= ("sample" :: Text)
+          , "minIntervalMs" .= (max 0 minSec * 1000.0)
+          , "minPixels" .= max 0 minPx
+          ]
+      MouseMoveDragOnly minSec minPx ->
+        Aeson.object
+          [ "type" .= ("dragOnly" :: Text)
+          , "minIntervalMs" .= (max 0 minSec * 1000.0)
+          , "minPixels" .= max 0 minPx
+          ]
 
 -- | Encode a 'ScenePatch' and one-shot commands into compact JSON while updating
 -- the connection's intern tables and snapshot cache.
@@ -225,6 +284,7 @@ encodePatch patch cmds ws0 =
             Snapshot
               { snapTime = snapTime (wsSnapshot ws0)
               , snapBodies = Map.fromList [(bodyId b, initialBodyState b) | b <- sceneBodyList]
+              , snapPointer = snapPointer (wsSnapshot ws0)
               }
           ws1 =
             WireState
@@ -756,6 +816,8 @@ hudToJSON h = case h of
       ]
   HudCrosshair ->
     Aeson.object ["type" .= ("crosshair" :: Text)]
+  HudPointerCrosshair ->
+    Aeson.object ["type" .= ("pointerCrosshair" :: Text)]
   HudBanner title sub ->
     Aeson.object
       [ "type" .= ("banner" :: Text)
@@ -807,6 +869,31 @@ parseSnapshotDelta (Just obj) =
     (pure IM.empty)
     (KM.toList obj)
 
+parseScreenPair :: Value -> Aeson.Parser (Double, Double)
+parseScreenPair v = do
+  xs <- parseJSON v
+  case xs of
+    [x, y] -> pure (x, y)
+    _ -> fail "Expected 2-element screen coordinate array"
+
+parseHitObj :: Maybe Value -> Aeson.Parser (Maybe (Int, Vec3))
+parseHitObj Nothing = pure Nothing
+parseHitObj (Just Aeson.Null) = pure Nothing
+parseHitObj (Just hv) =
+  Aeson.withObject
+    "Hit"
+    (\ho -> (,) <$> ho .: "id" <*> (ho .: "point" >>= parseVec3))
+    hv
+    >>= pure . Just
+
+instance FromJSON RawPointerState where
+  parseJSON = Aeson.withObject "RawPointerState" $ \o -> do
+    scr <- o .: "screen" >>= parseScreenPair
+    orig <- o .: "rayOrigin" >>= parseVec3
+    dir <- o .: "rayDir" >>= parseVec3
+    hit <- o .:? "hit" >>= parseHitObj
+    pure (RawPointerState scr orig dir hit)
+
 instance FromJSON RawEvent where
   parseJSON = Aeson.withObject "RawEvent" $ \o -> do
     evType <- o .: "type" :: Aeson.Parser Text
@@ -816,17 +903,11 @@ instance FromJSON RawEvent where
       "keyup" -> RawKeyUp . parseKey <$> o .: "key"
       "mousedown" -> do
         btn <- o .: "button" >>= parseMouseButton
-        mHitObj <- o .:? "hit"
-        mHit <- case mHitObj of
-          Nothing -> pure Nothing
-          Just hv ->
-            Aeson.withObject
-              "Hit"
-              (\ho -> (,) <$> ho .: "id" <*> (ho .: "point" >>= parseVec3))
-              hv
-              >>= pure . Just
+        mHit <- o .:? "hit" >>= parseHitObj
         pure (RawMouseDown btn mHit)
       "mouseup" -> RawMouseUp <$> (o .: "button" >>= parseMouseButton)
+      "hoverChanged" -> RawHoverChanged <$> o .:? "id"
+      "mousemove" -> RawMouseMove <$> o .: "pointer"
       "collisionStart" -> RawCollisionStart <$> o .: "a" <*> o .: "b"
       "collisionEnd" -> RawCollisionEnd <$> o .: "a" <*> o .: "b"
       "timer" -> RawTimerFired <$> o .: "id"
@@ -839,4 +920,5 @@ instance FromJSON RawClientBatch where
     evs <- o .: "events"
     rawDelta <- o .:? "snapshotDelta"
     snapDelta <- parseSnapshotDelta rawDelta
-    pure (RawClientBatch ep tm evs snapDelta)
+    mPtr <- o .:? "pointer"
+    pure (RawClientBatch ep tm evs snapDelta mPtr)

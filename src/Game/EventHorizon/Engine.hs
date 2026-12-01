@@ -19,7 +19,7 @@ import Game.EventHorizon.Diff
 import Game.EventHorizon.Memo (advanceMemoGen)
 import Game.EventHorizon.Protocol
 import Game.EventHorizon.Scene (Scene)
-import Game.EventHorizon.Types (Command, Event, Snapshot)
+import Game.EventHorizon.Types (Command, Event, MouseMoveMode (..), Snapshot)
 import Network.HTTP.Types (hContentType, status200, status400, status404)
 import qualified Network.Wai as Wai
 import qualified Network.Wai.Handler.Warp as Warp
@@ -38,6 +38,11 @@ data Config = Config
   , -- | Optional local directory served under @/assets/@ for external 3D models
     -- (@.glb@/@.gltf@), textures (@.png@/@.jpg@/@.webp@), and audio (@.wav@/@.mp3@/@.ogg@).
     cfgAssetsDir :: !(Maybe FilePath)
+  , -- | Opt-in discrete hover transitions: when @True@, the browser raycasts locally
+    -- and wakes Haskell with 'HoverChanged' only when the hovered 3D body changes.
+    cfgHoverEvents :: !Bool
+  , -- | Opt-in throttled 'MouseMove' event delivery (default 'MouseMoveOff').
+    cfgMouseMove :: !MouseMoveMode
   }
   deriving (Eq, Show)
 
@@ -48,6 +53,8 @@ defaultConfig title =
     , cfgPort = 3000
     , cfgDebug = False
     , cfgAssetsDir = Nothing
+    , cfgHoverEvents = False
+    , cfgMouseMove = MouseMoveOff
     }
 
 -- | Run a pure event-driven 3D game.
@@ -164,6 +171,7 @@ wsHandler cfg initialWorld toScene onEvent pending = do
     let initScene = toScene initialWorld
         (!initPatch, !initDiff) = diffScene Nothing initScene
         (initPayload, initWire) = encodePatch initPatch [] emptyWireState
+    WS.sendTextData conn (encodeConfigPayload "single" (cfgHoverEvents cfg) (cfgMouseMove cfg))
     WS.sendTextData conn initPayload
     advanceMemoGen
     loop conn initialWorld initDiff initWire `catch` handleDisconnect
