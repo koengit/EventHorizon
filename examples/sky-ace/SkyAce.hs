@@ -483,8 +483,9 @@ handleCollision a b snap gs
   | Just p1 <- asPilot a
   , Just p2 <- asPilot b
   , p1 /= p2 =
-      let (gs1, sfx1) = crashPilot p1 "Mid-air collision with rival pilot!" snap gs
-          (gs2, sfx2) = crashPilot p2 "Mid-air collision with rival pilot!" snap gs1
+      let (lo, hi) = (min p1 p2, max p1 p2)
+          (gs1, sfx1) = crashPilot lo "Mid-air collision with rival pilot!" snap gs
+          (gs2, sfx2) = crashPilot hi "Mid-air collision with rival pilot!" snap gs1
        in (gs2, sfx1 <> sfx2)
   | Just (p, obs) <- matchPair asPilot asHazard a b =
       let reason = case obs of

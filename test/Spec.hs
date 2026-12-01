@@ -8,8 +8,9 @@ import Control.Monad (foldM, unless)
 import qualified Data.Aeson as Aeson
 import qualified Data.ByteString.Lazy.Char8 as LBS
 import qualified Data.IntMap.Strict as IM
-import Data.List (isInfixOf)
+import Data.List (isInfixOf, sortBy)
 import qualified Data.Map.Strict as Map
+import Data.Ord (comparing)
 import Data.Void (Void)
 import qualified SkyAce
 import GHC.Exts (isTrue#, reallyUnsafePtrEquality#)
@@ -1255,7 +1256,7 @@ prop_rollbackConverges =
   QC.forAll genScenario $ \(delayTicks, schedList) ->
     let totalT = 28 :: Tick
         schedMap = Map.fromListWith (<>) schedList
-        inputsAt t = Map.findWithDefault [] t schedMap
+        inputsAt t = sortBy (comparing fst) (Map.findWithDefault [] t schedMap)
 
         initSnap =
           Snapshot
@@ -1408,15 +1409,263 @@ runQC label prop = do
       putStrLn ("  [QuickCheck FAIL] " <> label <> ": " <> QC.output other)
       exitFailure
 
+--------------------------------------------------------------------------------
+-- QuickCheck Gameplay Properties for Sky Ace (Pure Game Logic Testing!)
+--------------------------------------------------------------------------------
+
+-- | Build a realistic physics snapshot containing all currently live Sky Ace bodies
+-- at distinct positions so collisions, bullet spawns, and explosions behave authentically.
+skyAceSnapshotFor :: SkyAce.GameState -> Snapshot SkyAce.FlyBody
+skyAceSnapshotFor gs =
+  let pilotEntries =
+        [ (SkyAce.Player, BodyState (Vec3 0 22 40) mempty (Vec3 0 0 (-25)) vZero)
+        , (SkyAce.Player2, BodyState (Vec3 18 24 35) mempty (Vec3 0 0 (-25)) vZero)
+        ]
+      targetEntries =
+        [ (SkyAce.Target w i, BodyState (Vec3 (fromIntegral i * 10) 25 (-20)) mempty (Vec3 5 0 0) vZero)
+        | (w, i) <- Map.keys (SkyAce.gsTargets gs)
+        ]
+      bulletEntries =
+        [ (SkyAce.Bullet n, BodyState (posePos (SkyAce.bulletSpawnPose b)) (poseRot (SkyAce.bulletSpawnPose b)) (SkyAce.bulletVel b) vZero)
+        | (n, b) <- IM.toList (SkyAce.gsBullets gs)
+        ]
+   in Snapshot 1.0 (Map.fromList (pilotEntries <> targetEntries <> bulletEntries)) Nothing
+
+-- | Generate a single realistic (or adversarial!) Sky Ace multiplayer event given the current state.
+genSkyAceEvent :: Bool -> SkyAce.GameState -> QC.Gen (MultiEvent SkyAce.Pilot SkyAce.FlyBody SkyAce.FlyTimer)
+genSkyAceEvent allowRestart gs =
+  let liveBullets = IM.keys (SkyAce.gsBullets gs)
+      liveTargets = [SkyAce.Target w i | (w, i) <- Map.keys (SkyAce.gsTargets gs)]
+      liveFx = IM.keys (SkyAce.gsFx gs)
+      crashedPilots =
+        [ p
+        | (p, ps) <- Map.toList (SkyAce.gsPilots gs)
+        , SkyAce.psStatus ps /= SkyAce.Flying
+        ]
+      pilots = [SkyAce.Pilot1, SkyAce.Pilot2]
+      steerKeys = [KeyChar 'w', KeyChar 'a', KeyChar 's', KeyChar 'd', KeyShift]
+      keyEvs =
+        [ (4, PlayerInput <$> QC.elements pilots <*> (InKeyDown <$> QC.elements steerKeys))
+        , (4, PlayerInput <$> QC.elements pilots <*> (InKeyUp <$> QC.elements steerKeys))
+        , (5, PlayerInput <$> QC.elements pilots <*> pure (InKeyDown KeySpace))
+        , (2, PlayerInput <$> QC.elements pilots <*> pure (InMouseDown MouseLeft Nothing))
+        ]
+      restartEvs =
+        [(1, PlayerInput <$> QC.elements pilots <*> pure (InKeyDown (KeyChar 'r'))) | allowRestart]
+      bulletTargetCol =
+        [ ( 6
+          , WorldCollisionStart
+              <$> (SkyAce.Bullet <$> QC.elements liveBullets)
+              <*> QC.elements liveTargets
+          )
+        | not (null liveBullets) && not (null liveTargets)
+        ]
+      bulletPilotCol =
+        [ ( 4
+          , WorldCollisionStart
+              <$> (SkyAce.Bullet <$> QC.elements liveBullets)
+              <*> (SkyAce.pilotBody <$> QC.elements pilots)
+          )
+        | not (null liveBullets)
+        ]
+      bulletTreeCol =
+        [ (3, WorldCollisionStart <$> (SkyAce.Bullet <$> QC.elements liveBullets) <*> pure (SkyAce.Tree 1))
+        | not (null liveBullets)
+        ]
+      pilotHazardCol =
+        [ (2, WorldCollisionStart <$> (SkyAce.pilotBody <$> QC.elements pilots) <*> QC.elements [SkyAce.Ground, SkyAce.Tree 1])
+        , (1, pure (WorldCollisionStart SkyAce.Player SkyAce.Player2))
+        ]
+      timerEvs =
+        [(2, pure (WorldTimerFired SkyAce.AiManeuver))]
+          <> [(4, pure (WorldTimerFired SkyAce.NextWave)) | SkyAce.gsWavePending gs]
+          <> [(4, WorldTimerFired . SkyAce.BulletExpire <$> QC.elements liveBullets) | not (null liveBullets)]
+          <> [(4, WorldTimerFired . SkyAce.FxExpire <$> QC.elements liveFx) | not (null liveFx)]
+          <> [(5, WorldTimerFired . SkyAce.PilotRespawn <$> QC.elements crashedPilots) | not (null crashedPilots)]
+   in QC.frequency (keyEvs <> restartEvs <> bulletTargetCol <> bulletPilotCol <> bulletTreeCol <> pilotHazardCol <> timerEvs)
+
+-- | Generate a reachable Sky Ace trace: [(event, stateBefore, stateAfter, cmds)].
+genSkyAceTrace
+  :: Bool
+  -> Int
+  -> QC.Gen [(MultiEvent SkyAce.Pilot SkyAce.FlyBody SkyAce.FlyTimer, SkyAce.GameState, SkyAce.GameState, [MultiCommand SkyAce.Pilot SkyAce.FlyBody])]
+genSkyAceTrace allowRestart maxLen = do
+  n <- QC.choose (1, maxLen)
+  go n SkyAce.initialMultiGame []
+  where
+    go 0 _ acc = pure (reverse acc)
+    go k gs acc = do
+      ev <- genSkyAceEvent allowRestart gs
+      let snap = skyAceSnapshotFor gs
+          (gs', cmds) = SkyAce.stepMulti ev snap gs
+      go (k - 1) gs' ((ev, gs, gs', cmds) : acc)
+
+-- | Gameplay Property 1: Collision handling is strictly commutative in body order
+-- for every pair of bodies (a, b) on any reachable Sky Ace state!
+prop_skyAce_collisionOrderSymmetry :: QC.Property
+prop_skyAce_collisionOrderSymmetry =
+  QC.forAll (genSkyAceTrace True 20) $ \trace ->
+    let gs = case trace of
+          [] -> SkyAce.initialMultiGame
+          xs -> let (_, _, s, _) = last xs in s
+        snap = skyAceSnapshotFor gs
+        pool =
+          [SkyAce.Player, SkyAce.Player2, SkyAce.Ground, SkyAce.Tree 1]
+            <> map SkyAce.Bullet (take 3 (IM.keys (SkyAce.gsBullets gs)))
+            <> [SkyAce.Target w i | (w, i) <- take 3 (Map.keys (SkyAce.gsTargets gs))]
+     in QC.forAll ((,) <$> QC.elements pool <*> QC.elements pool) $ \(a, b) ->
+          let (gsAB, cmdsAB) = SkyAce.stepMulti (WorldCollisionStart a b) snap gs
+              (gsBA, cmdsBA) = SkyAce.stepMulti (WorldCollisionStart b a) snap gs
+           in gsAB == gsBA && cmdsAB == cmdsBA
+
+-- | Gameplay Property 2: No friendly-fire self-kills, no duplicate-collision
+-- double-scoring, and scores never decrease along restart-free traces.
+prop_skyAce_combatRulesAndMonotonicScore :: QC.Property
+prop_skyAce_combatRulesAndMonotonicScore =
+  QC.forAll (genSkyAceTrace False 35) $ \trace ->
+    let monotonic (_, gs0, gs1, _) =
+          all
+            (\p -> SkyAce.psScore (SkyAce.pilotState p gs1) >= SkyAce.psScore (SkyAce.pilotState p gs0))
+            [SkyAce.Pilot1, SkyAce.Pilot2]
+        finalGs = case trace of
+          [] -> SkyAce.initialMultiGame
+          xs -> let (_, _, s, _) = last xs in s
+        snap = skyAceSnapshotFor finalGs
+        -- Fire from Pilot1 (if flying) and test friendly-fire + double-hit idempotency
+        (gsShot, _) = SkyAce.stepMulti (PlayerInput SkyAce.Pilot1 (InKeyDown KeySpace)) snap finalGs
+        p1Bullets = [b | b <- IM.elems (SkyAce.gsBullets gsShot), SkyAce.bulletOwner b == SkyAce.Pilot1]
+        friendlyFireSafe = case p1Bullets of
+          [] -> True
+          (b : _) ->
+            let (gsSelf, cmdsSelf) =
+                  SkyAce.stepMulti
+                    (WorldCollisionStart (SkyAce.Bullet (SkyAce.bulletNum b)) SkyAce.Player)
+                    (skyAceSnapshotFor gsShot)
+                    gsShot
+             in gsSelf == gsShot && null cmdsSelf
+        doubleHitIdempotent = case (p1Bullets, Map.keys (SkyAce.gsTargets gsShot)) of
+          (b : _, (w, i) : _) ->
+            let hitEv = WorldCollisionStart (SkyAce.Bullet (SkyAce.bulletNum b)) (SkyAce.Target w i)
+                sShot = skyAceSnapshotFor gsShot
+                (gsOnce, _) = SkyAce.stepMulti hitEv sShot gsShot
+                (gsTwice, cmdsTwice) = SkyAce.stepMulti hitEv (skyAceSnapshotFor gsOnce) gsOnce
+             in gsTwice == gsOnce && null cmdsTwice
+          _ -> True
+     in all monotonic trace && friendlyFireSafe && doubleHitIdempotent
+
+-- | Gameplay Property 3: Crashed pilots can never fire bullets, always lose
+-- FlightDrive (falling under gravity), and always have a Respawn timer in 2P.
+prop_skyAce_crashedPilotInvariants :: QC.Property
+prop_skyAce_crashedPilotInvariants =
+  QC.forAll (genSkyAceTrace True 35) $ \trace ->
+    let checkStep (_, _, gs, _) =
+          let ws = SkyAce.renderWorld gs
+              bodyMap = Map.fromList [(bodyId b, b) | b <- treeBodies (wsTree ws)]
+              timers = wsTimers ws
+              snap = skyAceSnapshotFor gs
+              checkPilot (p, ps) = case SkyAce.psStatus ps of
+                SkyAce.Flying -> True
+                SkyAce.Crashed _ ->
+                  let (gsFire, cmdsFire) = SkyAce.stepMulti (PlayerInput p (InKeyDown KeySpace)) snap gs
+                      bodyOk = case Map.lookup (SkyAce.pilotBody p) bodyMap of
+                        Just b -> bodyDrive b == NoDrive && bodyGravity b > 0
+                        Nothing -> False
+                      respawnScheduled = Once (SkyAce.PilotRespawn p) 3.0 `elem` timers
+                   in gsFire == gs && null cmdsFire && bodyOk && respawnScheduled
+           in all checkPilot (Map.toList (SkyAce.gsPilots gs))
+     in all checkStep trace
+
+-- | Gameplay Property 4: Exact bijection between live bullets/FX/waves and their
+-- rendered bodies and expiration timers (no immortal projectiles or stuck waves!).
+prop_skyAce_timerBodyBijection :: QC.Property
+prop_skyAce_timerBodyBijection =
+  QC.forAll (genSkyAceTrace True 35) $ \trace ->
+    let checkState (_, _, gs, _) =
+          let ws = SkyAce.renderWorld gs
+              bodyIds = map bodyId (treeBodies (wsTree ws))
+              timers = wsTimers ws
+              bulletIds = IM.keys (SkyAce.gsBullets gs)
+              fxIds = IM.keys (SkyAce.gsFx gs)
+              bulletsHaveBodies = all (\n -> SkyAce.Bullet n `elem` bodyIds) bulletIds
+              bulletsHaveTimers = all (\n -> Once (SkyAce.BulletExpire n) 2.2 `elem` timers) bulletIds
+              noOrphanBulletTimers =
+                all
+                  (\t -> case t of Once (SkyAce.BulletExpire n) _ -> IM.member n (SkyAce.gsBullets gs); _ -> True)
+                  timers
+              fxHaveBodies = all (\n -> SkyAce.Explosion n `elem` bodyIds) fxIds
+              fxHaveTimers = all (\n -> Once (SkyAce.FxExpire n) 0.35 `elem` timers) fxIds
+              wavePendingConsistent =
+                SkyAce.gsWavePending gs == Map.null (SkyAce.gsTargets gs)
+                  && (Once SkyAce.NextWave 2.2 `elem` timers) == SkyAce.gsWavePending gs
+           in bulletsHaveBodies
+                && bulletsHaveTimers
+                && noOrphanBulletTimers
+                && fxHaveBodies
+                && fxHaveTimers
+                && wavePendingConsistent
+     in all checkState trace
+
+-- | Gameplay Property 5: Respawning a crashed pilot restores Flying status,
+-- clears stuck held keys, preserves score, and emits Teleport + velocity reset.
+prop_skyAce_respawnRestoresFlight :: QC.Property
+prop_skyAce_respawnRestoresFlight =
+  QC.forAll (genSkyAceTrace False 25) $ \trace ->
+    let gs0 = case trace of
+          [] -> SkyAce.initialMultiGame
+          xs -> let (_, _, s, _) = last xs in s
+        snap = skyAceSnapshotFor gs0
+        -- Force Pilot1 to crash (if still flying) then fire PilotRespawn Pilot1
+        (gsCrashed, _) = SkyAce.stepMulti (WorldCollisionStart SkyAce.Player SkyAce.Ground) snap gs0
+        scoreBefore = SkyAce.psScore (SkyAce.pilotState SkyAce.Pilot1 gsCrashed)
+        (gsRespawn, cmds) = SkyAce.stepMulti (WorldTimerFired (SkyAce.PilotRespawn SkyAce.Pilot1)) snap gsCrashed
+        psAfter = SkyAce.pilotState SkyAce.Pilot1 gsRespawn
+        hasTeleport = any (\c -> case c of WorldCmd (Teleport SkyAce.Player _) -> True; _ -> False) cmds
+        hasVelReset = any (\c -> case c of WorldCmd (SetVelocity SkyAce.Player v) -> v == vZero; _ -> False) cmds
+     in SkyAce.psStatus psAfter == SkyAce.Flying
+          && null (SkyAce.psHeldKeys psAfter)
+          && SkyAce.psScore psAfter == scoreBefore
+          && hasTeleport
+          && hasVelReset
+
+-- | Gameplay Property 6: Pressing 'r' from ANY mid-dogfight state cleanly bumps
+-- sceneEpoch by +1, clears all bullets/FX, resets scores to 0, spawns Wave 1,
+-- and forces diffScene to emit PatchReset.
+prop_skyAce_restartClean :: QC.Property
+prop_skyAce_restartClean =
+  QC.forAll (genSkyAceTrace False 30) $ \trace ->
+    let gs0 = case trace of
+          [] -> SkyAce.initialMultiGame
+          xs -> let (_, _, s, _) = last xs in s
+        (gs1, _) = SkyAce.stepMulti (PlayerInput SkyAce.Pilot1 (InKeyDown (KeyChar 'r'))) (skyAceSnapshotFor gs0) gs0
+        sc0 = combineScene (SkyAce.renderWorld gs0) (SkyAce.renderView SkyAce.Pilot1 gs0)
+        sc1 = combineScene (SkyAce.renderWorld gs1) (SkyAce.renderView SkyAce.Pilot1 gs1)
+        isPatchReset = case fst (diffScene (Just (DiffState sc0)) sc1) of
+          PatchReset _ -> True
+          PatchDelta _ -> False
+     in SkyAce.gsEpoch gs1 == SkyAce.gsEpoch gs0 + 1
+          && SkyAce.gsWave gs1 == 1
+          && IM.null (SkyAce.gsBullets gs1)
+          && IM.null (SkyAce.gsFx gs1)
+          && not (Map.null (SkyAce.gsTargets gs1))
+          && all (\ps -> SkyAce.psStatus ps == SkyAce.Flying && SkyAce.psScore ps == 0) (Map.elems (SkyAce.gsPilots gs1))
+          && isPatchReset
+
 testQuickCheckProperties :: IO ()
 testQuickCheckProperties = do
-  putStrLn "Running QuickCheck soundness properties..."
+  putStrLn "Running QuickCheck engine soundness properties..."
   clearMemo
   runQC "diffTree soundness, rotation-invariance & minimality" prop_diffTreeSound
   runQC "diffScene patch & epoch-reset soundness" prop_diffSceneSound
   runQC "memo mapTree/intMapTree observational equivalence" prop_memoMapTreeEquiv
   runQC "multiplayer rollback convergence & audio dedup" prop_rollbackConverges
   runQC "hashSnapshot q/-q & sub-mm quantization invariance" prop_hashSnapshotInvariance
+  putStrLn "Running QuickCheck Sky Ace gameplay properties..."
+  runQC "SkyAce: collision order commutativity (a,b) == (b,a)" prop_skyAce_collisionOrderSymmetry
+  runQC "SkyAce: no friendly fire, no double-scoring, monotonic score" prop_skyAce_combatRulesAndMonotonicScore
+  runQC "SkyAce: crashed pilots cannot fire, fall under gravity, always respawn" prop_skyAce_crashedPilotInvariants
+  runQC "SkyAce: bullet/FX/wave timer & body bijection (no stuck waves)" prop_skyAce_timerBodyBijection
+  runQC "SkyAce: respawn restores flight, preserves score, emits Teleport" prop_skyAce_respawnRestoresFlight
+  runQC "SkyAce: restart increments epoch, clears world, triggers PatchReset" prop_skyAce_restartClean
 
 main :: IO ()
 main = do
